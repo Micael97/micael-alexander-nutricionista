@@ -60,7 +60,7 @@ export function openHighlightModal(
   let selectedColor = (isEdit ? highlight.color : draft?.color) || (isManual ? 'green' : 'yellow');
   let selectedNotebookId = (isEdit ? highlight.notebookId : draft?.notebookId) || '';
   const quotedText = isEdit ? highlight.selectedText || '' : draft?.selectedText || '';
-  const initialNote = isEdit ? highlight.note || '' : '';
+  const initialNote = isEdit ? highlight.note || '' : draft?.initialNote || '';
   const pageNumber = isEdit ? highlight.pageNumber : draft?.pageNumber || 1;
   const docLabel = draft?.fileName || '';
   let confirmingDelete = false;
@@ -441,4 +441,182 @@ export function openNotebookEditorModal(modalRoot, { mode = 'create', notebook =
   });
 
   window.setTimeout(() => nameInput?.focus(), 40);
+}
+
+/**
+ * Modal para gerenciar Tópicos / Tags personalizados de um PDF (sincronizados no Firestore).
+ * Respeita firestore.rules: até 20 tags, cada uma com 1..60 caracteres.
+ */
+export function openDocumentTagsModal(modalRoot, { file, currentTags = [], onSave }) {
+  let tags = Array.isArray(currentTags) ? [...currentTags] : [];
+  let saving = false;
+
+  const SUGGESTED_TAGS = [
+    'Nutrição Clínica',
+    'Esportiva',
+    'Bioquímica',
+    'Suplementação',
+    'Exames',
+    'Diabetes',
+    'Obesidade',
+    'Pediatria',
+  ];
+
+  function renderChips() {
+    const listEl = modalRoot.querySelector('#tags-active-list');
+    if (!listEl) return;
+    if (tags.length === 0) {
+      listEl.innerHTML = '<p class="form-hint">Nenhum tópico adicionado ainda.</p>';
+      return;
+    }
+    listEl.innerHTML = tags
+      .map(
+        (tag, idx) => `
+        <span class="topic-chip topic-chip--editable">
+          <span>${escapeHtml(tag)}</span>
+          <button type="button" class="topic-chip__remove" data-remove-tag-idx="${idx}" aria-label="Remover ${escapeHtml(tag)}">×</button>
+        </span>
+      `
+      )
+      .join('');
+
+    listEl.querySelectorAll('[data-remove-tag-idx]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const idx = Number(btn.getAttribute('data-remove-tag-idx'));
+        tags.splice(idx, 1);
+        renderChips();
+      });
+    });
+  }
+
+  function addTag(raw) {
+    const clean = String(raw || '').trim().slice(0, 60);
+    if (!clean) return;
+    if (tags.length >= 20) return;
+    if (tags.some((t) => t.toLowerCase() === clean.toLowerCase())) return;
+    tags.push(clean);
+    renderChips();
+  }
+
+  modalRoot.innerHTML = `
+    <div class="modal-backdrop" id="tags-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="tags-modal-title">
+      <div class="modal-card modal-card--compact">
+        <div class="modal-header">
+          <div>
+            <h2 id="tags-modal-title">Tópicos e Tags</h2>
+            <p class="form-hint" style="margin-top: 2px;">${escapeHtml(file?.name || 'Documento')}</p>
+          </div>
+          <button type="button" class="icon-btn" id="btn-close-tags-modal" aria-label="Fechar">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+          </button>
+        </div>
+
+        <div class="modal-body">
+          <div class="form-group">
+            <label for="input-new-tag">Adicionar tópico personalizado</label>
+            <div class="tag-input-row">
+              <input
+                type="text"
+                id="input-new-tag"
+                class="form-control"
+                maxlength="60"
+                placeholder="Ex.: Microbiota, Hipertrofia, Renal..."
+              />
+              <button type="button" class="btn btn--secondary" id="btn-add-tag">Adicionar</button>
+            </div>
+            <p class="form-hint">Até 20 tópicos por documento. Sincronizado no Firestore e pesquisável na Biblioteca.</p>
+          </div>
+
+          <div class="form-group">
+            <label>Tópicos neste PDF</label>
+            <div id="tags-active-list" class="topic-chips-wrap"></div>
+          </div>
+
+          <div class="form-group">
+            <label>Sugestões rápidas</label>
+            <div class="topic-chips-wrap">
+              ${SUGGESTED_TAGS.map(
+                (t) => `<button type="button" class="topic-suggestion-btn" data-suggest-tag="${escapeHtml(t)}">+ ${escapeHtml(t)}</button>`
+              ).join('')}
+            </div>
+          </div>
+
+          <div id="tags-modal-error" class="alert-box alert-box--danger is-hidden" role="alert"></div>
+        </div>
+
+        <div class="modal-footer">
+          <button type="button" class="btn btn--secondary" id="btn-cancel-tags">Cancelar</button>
+          <button type="button" class="btn btn--primary" id="btn-save-tags">Salvar tópicos</button>
+        </div>
+      </div>
+    </div>
+  `;
+
+  const close = () => {
+    modalRoot.innerHTML = '';
+    window.removeEventListener('keydown', onEsc);
+  };
+
+  const onEsc = (e) => {
+    if (e.key === 'Escape' && !saving) close();
+  };
+  window.addEventListener('keydown', onEsc);
+
+  const tagInput = modalRoot.querySelector('#input-new-tag');
+  const saveBtn = modalRoot.querySelector('#btn-save-tags');
+  const errorBox = modalRoot.querySelector('#tags-modal-error');
+
+  renderChips();
+
+  modalRoot.querySelector('#btn-close-tags-modal')?.addEventListener('click', close);
+  modalRoot.querySelector('#btn-cancel-tags')?.addEventListener('click', close);
+  modalRoot.querySelector('#tags-modal-backdrop')?.addEventListener('click', (e) => {
+    if (e.target.id === 'tags-modal-backdrop' && !saving) close();
+  });
+
+  modalRoot.querySelector('#btn-add-tag')?.addEventListener('click', () => {
+    addTag(tagInput.value);
+    tagInput.value = '';
+    tagInput.focus();
+  });
+
+  tagInput?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      addTag(tagInput.value);
+      tagInput.value = '';
+    }
+  });
+
+  modalRoot.querySelectorAll('[data-suggest-tag]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      addTag(btn.getAttribute('data-suggest-tag'));
+    });
+  });
+
+  saveBtn?.addEventListener('click', async () => {
+    if (saving) return;
+    if (tagInput.value.trim()) {
+      addTag(tagInput.value);
+      tagInput.value = '';
+    }
+
+    saving = true;
+    saveBtn.disabled = true;
+    saveBtn.textContent = 'Salvando...';
+    errorBox.classList.add('is-hidden');
+
+    try {
+      await onSave?.(tags);
+      close();
+    } catch (err) {
+      saving = false;
+      saveBtn.disabled = false;
+      saveBtn.textContent = 'Salvar tópicos';
+      errorBox.textContent = err?.message || 'Erro ao salvar tópicos.';
+      errorBox.classList.remove('is-hidden');
+    }
+  });
+
+  window.setTimeout(() => tagInput?.focus(), 40);
 }

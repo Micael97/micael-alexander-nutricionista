@@ -5,8 +5,8 @@ Aplicação web estática (100% front-end em HTML, CSS e JavaScript modular via 
 ## Construção Incremental
 
 - **Etapa 1 (Concluída):** Estrutura do repositório, guia completo de configuração Firebase + Google Cloud (OAuth + Drive API), `firestore.rules` restritas ao UID autenticado, Login com Google (Firebase Auth), listagem de PDFs de uma pasta privada do Google Drive (GIS OAuth `drive.readonly` em memória com tratamento de expiração sem perder a página) e leitor **PDF.js** com **navegação horizontal obrigatória** (swipe no celular, setas/teclado no PC) e *lazy loading* (página atual + adjacentes).
-- **Etapa 2 (Concluída):** Camada de texto selecionável sobre o PDF, menu contextual ao selecionar texto (5 cores + **Grifar + Vincular Nota**), sincronização em tempo real no Firestore (`users/{uid}/highlights`), **Modo Leitura (Refluxo)** paginado lateralmente com controle de fonte e temas Claro/Sépia/Escuro, e **Caderno de Notas** consolidado com filtros por documento, cor, palavra-chave e salto direto à página exata.
-- **Etapa 3 (Próxima):** Indexação em lotes no IndexedDB (sem sobrecarregar o Firestore), busca rápida por termos/tópicos com salto direto para a página e tradução contextual via MyMemory + fallback para Google Tradutor.
+- **Etapa 2 (Concluída):** Camada de texto selecionável sobre o PDF, menu contextual ao selecionar texto (5 cores + **Grifar + Vincular Nota**), sincronização em tempo real no Firestore (`users/{uid}/highlights` e `users/{uid}/notebooks`), **Modo Leitura (Refluxo)** paginado lateralmente com controle de fonte e temas Claro/Sépia/Escuro, **Caderno de Notas** com cadernos personalizados, criação de notas livres, movimentação e exclusão direta nos cards, além de cache local offline em IndexedDB para os últimos PDFs abertos.
+- **Etapa 3 (Concluída):** Indexação em lotes no IndexedDB (página a página com limpeza de memória e opção cancelar), **Busca Rápida** por termos (insensível a acentos) e **tópicos/tags** sincronizados no Firestore com trecho destacado e abertura direta na página, e **Tradução Contextual** no leitor via API gratuita **MyMemory** com troca de idiomas e fallback direto para o **Google Tradutor**.
 
 ## Estrutura do Repositório
 
@@ -14,30 +14,33 @@ Aplicação web estática (100% front-end em HTML, CSS e JavaScript modular via 
 micael-alexander-nutricionista/
 ├── index.html                    # Shell SPA/PWA responsivo (100dvh, GIS + ES Modules)
 ├── manifest.webmanifest          # Manifesto PWA instalável no celular/desktop
-├── firestore.rules               # Regras de segurança do Cloud Firestore (isoladas por UID)
-├── README.md                     # Visão geral do projeto e roadmap
+├── firestore.rules               # Regras de segurança do Cloud Firestore (auditadas: 5/5)
+├── README.md                     # Visão geral do projeto e roadmap concluído
 ├── docs/
 │   └── CONFIGURACAO.md           # Passo a passo exato Firebase Console + Google Cloud Console
 ├── assets/
 │   └── icons/
 │       └── icon.svg              # Ícone vetorial do app
 └── src/
-    ├── main.js                   # Bootstrap, controle de abas, sync Firestore (progresso e grifos)
+    ├── main.js                   # Bootstrap, abas, sync Firestore, cache offline e indexação
     ├── config/
     │   ├── appConfig.js          # Configuração pública (sem segredos) + extrator de Folder ID
     │   └── appConfig.example.js  # Modelo de configuração pública
     ├── services/
-    │   ├── firebaseService.js    # Firebase Auth + Firestore CRUD/onSnapshot (progresso e grifos)
-    │   ├── googleDriveAuth.js    # Token Manager GIS em memória (drive.readonly) + tratamento 401
-    │   └── driveService.js       # Google Drive API v3 (listar pasta, validar pasta, baixar PDF)
+    │   ├── firebaseService.js    # Firebase Auth + Firestore CRUD/onSnapshot (docs, grifos, cadernos)
+    │   ├── googleDriveAuth.js    # Token Manager GIS em memória (drive.readonly) + login hint + 401
+    │   ├── driveService.js       # Google Drive API v3 (listar pasta, validar pasta, baixar PDF)
+    │   ├── pdfCacheService.js    # Cache LRU em IndexedDB para PDFs offline e catálogo da pasta
+    │   ├── searchIndexService.js # Indexação em lotes no IndexedDB e busca rápida sem acentos
+    │   └── translationService.js # Tradução contextual via MyMemory + fallback Google Tradutor
     ├── reader/
     │   ├── pdfReader.js          # Motor PDF.js com lazy loading, text layer e pintura de grifos
     │   └── reflowExtractor.js    # Extração limpa de parágrafos, contexto e ancoragem de grifos
     ├── ui/
-    │   ├── libraryView.js        # Aba 1: Biblioteca de PDFs do Drive e progresso de leitura
-    │   ├── readerView.js         # Aba 2: Leitor híbrido (PDF + Refluxo), menu contextual e drawer
-    │   ├── highlightModal.js     # Modal para criar, editar e excluir grifos + notas vinculadas
-    │   ├── notebookView.js       # Aba 3: Caderno de Notas com filtros e retorno à página exata
+    │   ├── libraryView.js        # Aba 1: Biblioteca, busca em texto completo, indexação e tópicos
+    │   ├── readerView.js         # Aba 2: Leitor híbrido (PDF + Refluxo), menu contextual e tradução
+    │   ├── highlightModal.js     # Modais de grifo/nota, cadernos personalizados e tópicos/tags
+    │   ├── notebookView.js       # Aba 3: Caderno de Notas com cadernos, filtros, mover e excluir
     │   └── setupModal.js         # Modal de configuração Firebase / OAuth Client ID / Pasta Drive
     └── styles/
         ├── tokens.css            # Paleta editorial, tipografia e variáveis CSS

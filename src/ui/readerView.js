@@ -17,6 +17,12 @@ import {
   renderHighlightedBlockHtml,
 } from '../reader/reflowExtractor.js';
 import { HIGHLIGHT_COLORS } from '../services/firebaseService.js';
+import {
+  LANG_PAIRS,
+  guessLangPair,
+  buildGoogleTranslateUrl,
+  translateWithMyMemory,
+} from '../services/translationService.js';
 
 const REFLOW_PREFS_KEY = 'man_reflow_prefs_v1';
 
@@ -163,10 +169,47 @@ export function createReaderView(container, callbacks) {
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>
             <span>Grifar + Nota</span>
           </button>
-          <button type="button" class="selection-menu__btn" id="btn-ctx-translate" title="Tradução contextual disponível na Etapa 3">
+          <button type="button" class="selection-menu__btn" id="btn-ctx-translate" title="Traduzir trecho via MyMemory ou Google Tradutor">
             <span>Traduzir</span>
           </button>
         </div>
+
+        <!-- Popover de Tradução Contextual (MyMemory + Fallback Google Tradutor) -->
+        <aside class="translation-popover is-hidden" id="translation-popover" role="dialog" aria-label="Tradução do trecho selecionado">
+          <div class="translation-popover__head">
+            <div class="translation-lang-group" id="translation-lang-group" role="group" aria-label="Idioma da tradução">
+              ${LANG_PAIRS.map(
+                (p) => `<button type="button" class="translation-lang-btn" data-lang-pair="${p.id}">${p.label}</button>`
+              ).join('')}
+            </div>
+            <button type="button" class="icon-btn" id="btn-close-translation" aria-label="Fechar tradução">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+            </button>
+          </div>
+          <div class="translation-popover__body">
+            <p class="translation-source" id="translation-source-text"></p>
+            <div class="translation-result" id="translation-result-box">
+              <div class="spinner spinner--dark" style="width: 20px; height: 20px; border-width: 2.5px;" aria-hidden="true"></div>
+              <span>Traduzindo via MyMemory...</span>
+            </div>
+            <p class="translation-warning is-hidden" id="translation-warning-box" role="status"></p>
+          </div>
+          <div class="translation-popover__footer">
+            <div style="display: flex; gap: 6px; flex-wrap: wrap;">
+              <button type="button" class="btn btn--ghost btn--sm" id="btn-copy-translation" disabled>Copiar</button>
+              <button type="button" class="btn btn--secondary btn--sm" id="btn-save-translation-note" disabled>Grifar + Nota</button>
+            </div>
+            <a
+              href="https://translate.google.com/"
+              target="_blank"
+              rel="noopener noreferrer"
+              class="btn btn--primary btn--sm"
+              id="link-google-translate"
+            >
+              Google Tradutor ↗
+            </a>
+          </div>
+        </aside>
 
         <!-- Drawer rápido de grifos da página atual -->
         <aside class="page-hl-drawer is-hidden" id="page-hl-drawer" aria-label="Grifos desta página">
@@ -587,6 +630,7 @@ export function createReaderView(container, callbacks) {
     stageEl: els.stage,
     onPageChange: ({ page, totalPages }) => {
       hideSelectionMenu();
+      container.querySelector('#translation-popover')?.classList.add('is-hidden');
       syncPaginationControls(page, totalPages);
       updatePageHighlightsBadgeAndDrawer();
       if (currentFile) {
@@ -767,9 +811,122 @@ export function createReaderView(container, callbacks) {
     callbacks.onOpenHighlightNoteModal?.(draft);
   });
 
+  // Popover de Tradução Contextual (MyMemory + Fallback Google Tradutor)
+  const trEls = {
+    popover: container.querySelector('#translation-popover'),
+    sourceText: container.querySelector('#translation-source-text'),
+    resultBox: container.querySelector('#translation-result-box'),
+    warningBox: container.querySelector('#translation-warning-box'),
+    btnClose: container.querySelector('#btn-close-translation'),
+    btnCopy: container.querySelector('#btn-copy-translation'),
+    btnSaveNote: container.querySelector('#btn-save-translation-note'),
+    googleLink: container.querySelector('#link-google-translate'),
+  };
+
+  let activeTranslationDraft = null;
+  let activeTranslationText = '';
+  let activeTranslationPair = 'en|pt-BR';
+  let translationSerial = 0;
+
+  function hideTranslationPopover() {
+    trEls.popover?.classList.add('is-hidden');
+    activeTranslationDraft = null;
+    activeTranslationText = '';
+  }
+
+  function syncTranslationPairButtons(pairId) {
+    container.querySelectorAll('[data-lang-pair]').forEach((btn) => {
+      const active = btn.getAttribute('data-lang-pair') === pairId;
+      btn.classList.toggle('is-active', active);
+      btn.setAttribute('aria-pressed', String(active));
+    });
+  }
+
+  async function runContextualTranslation(draft, forcedPair = '') {
+    if (!draft?.selectedText) return;
+
+    const serial = ++translationSerial;
+    activeTranslationDraft = draft;
+    activeTranslationText = '';
+    activeTranslationPair = forcedPair || guessLangPair(draft.selectedText);
+
+    syncTranslationPairButtons(activeTranslationPair);
+    trEls.popover.classList.remove('is-hidden');
+    els.pageHlDrawer.classList.add('is-hidden');
+
+    const previewSource =
+      draft.selectedText.length > 220 ? `${draft.selectedText.slice(0, 220)}…` : draft.selectedText;
+    trEls.sourceText.textContent = `“${previewSource}”`;
+    trEls.googleLink.href = buildGoogleTranslateUrl(draft.selectedText, activeTranslationPair);
+    trEls.btnCopy.disabled = true;
+    trEls.btnSaveNote.disabled = true;
+    trEls.warningBox.classList.add('is-hidden');
+    trEls.resultBox.innerHTML = `
+      <div class="spinner spinner--dark" style="width: 18px; height: 18px; border-width: 2.5px;" aria-hidden="true"></div>
+      <span>Traduzindo via MyMemory...</span>
+    `;
+
+    const result = await translateWithMyMemory(draft.selectedText, activeTranslationPair);
+    if (serial !== translationSerial) return;
+
+    trEls.googleLink.href = result.googleTranslateUrl;
+
+    if (result.translatedText) {
+      activeTranslationText = result.translatedText;
+      trEls.resultBox.textContent = result.translatedText;
+      trEls.btnCopy.disabled = false;
+      trEls.btnSaveNote.disabled = false;
+    } else {
+      activeTranslationText = '';
+      trEls.resultBox.innerHTML = `<span style="color: var(--ink-muted);">Tradução automática indisponível neste momento.</span>`;
+      trEls.btnSaveNote.disabled = false;
+    }
+
+    if (result.warning) {
+      trEls.warningBox.textContent = result.warning;
+      trEls.warningBox.classList.remove('is-hidden');
+    } else {
+      trEls.warningBox.classList.add('is-hidden');
+    }
+  }
+
+  trEls.btnClose?.addEventListener('click', hideTranslationPopover);
+
+  container.querySelectorAll('[data-lang-pair]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const nextPair = btn.getAttribute('data-lang-pair');
+      if (activeTranslationDraft && nextPair) {
+        runContextualTranslation(activeTranslationDraft, nextPair);
+      }
+    });
+  });
+
+  trEls.btnCopy?.addEventListener('click', async () => {
+    if (!activeTranslationText) return;
+    try {
+      await navigator.clipboard.writeText(activeTranslationText);
+      callbacks.onToast?.('Tradução copiada.', 'success');
+    } catch {
+      callbacks.onToast?.('Não foi possível copiar automaticamente.', 'error');
+    }
+  });
+
+  trEls.btnSaveNote?.addEventListener('click', () => {
+    if (!activeTranslationDraft) return;
+    const draftWithTranslation = {
+      ...activeTranslationDraft,
+      initialNote: activeTranslationText ? `Tradução: ${activeTranslationText}` : '',
+    };
+    hideTranslationPopover();
+    callbacks.onOpenHighlightNoteModal?.(draftWithTranslation);
+  });
+
   els.btnCtxTranslate.addEventListener('click', () => {
-    callbacks.onToast?.('Tradução contextual (MyMemory + Google Tradutor) será ativada na Etapa 3.', 'info');
+    if (!pendingSelectionDraft) return;
+    const draft = { ...pendingSelectionDraft };
     hideSelectionMenu();
+    clearBrowserSelection();
+    runContextualTranslation(draft);
   });
 
   // Clique em grifo existente (tanto no PDF quanto no Refluxo)
@@ -896,7 +1053,7 @@ export function createReaderView(container, callbacks) {
       if (!reader.hasDocument() || e.touches.length !== 1) return;
       if (hasActiveTextSelection()) return;
       if (displayMode === 'original' && reader.zoomFactor > 1.01) return;
-      if (e.target?.closest?.('#selection-context-menu, #page-hl-drawer')) return;
+      if (e.target?.closest?.('#selection-context-menu, #page-hl-drawer, #translation-popover')) return;
 
       const touch = e.touches[0];
       swipe.tracking = true;
@@ -988,6 +1145,7 @@ export function createReaderView(container, callbacks) {
       isActiveTab = active;
       if (!active) {
         hideSelectionMenu();
+        hideTranslationPopover();
         els.pageHlDrawer.classList.add('is-hidden');
         return;
       }

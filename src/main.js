@@ -1,10 +1,9 @@
 /**
  * Ponto de entrada principal (ES Module) — Micael Alexander Nutricionista
- * Orquestra:
- * - Navegação entre abas (Biblioteca, Leitor, Caderno)
- * - Firebase Auth (Google) + sync em tempo real de progresso, pasta, grifos/notas e Cadernos no Firestore
- * - Google Drive (GIS em memória com login hint + cache local do catálogo e de PDFs em IndexedDB)
- * - Leitor híbrido PDF.js (Modo Original + Modo Refluxo horizontal) com menu contextual de grifos
+ * Orquestra todas as 3 etapas:
+ * - Etapa 1: Firebase Auth (Google), Drive API v3 (GIS em memória), leitor horizontal PDF.js com lazy loading.
+ * - Etapa 2: Grifos por cor, notas vinculadas e Cadernos no Firestore, Modo Leitura (Refluxo) horizontal.
+ * - Etapa 3: Indexação em lotes no IndexedDB, busca rápida por termos/tópicos e tradução contextual (MyMemory + Google Tradutor).
  */
 
 import {
@@ -49,11 +48,20 @@ import {
   saveCachedDriveCatalog,
   clearCachedDriveCatalog,
 } from './services/pdfCacheService.js';
+import {
+  listIndexedDocuments,
+  indexPdfInBatches,
+  clearSearchIndex,
+} from './services/searchIndexService.js';
 import { createLibraryView } from './ui/libraryView.js';
 import { createReaderView } from './ui/readerView.js';
 import { createNotebookView } from './ui/notebookView.js';
 import { openSetupModal } from './ui/setupModal.js';
-import { openHighlightModal, openNotebookEditorModal } from './ui/highlightModal.js';
+import {
+  openHighlightModal,
+  openNotebookEditorModal,
+  openDocumentTagsModal,
+} from './ui/highlightModal.js';
 
 const LOCAL_PROGRESS_KEY = 'man_local_progress_v1';
 const LOCAL_HIGHLIGHTS_KEY = 'man_local_highlights_v1';
@@ -69,7 +77,10 @@ const state = {
   driveConnected: false,
   driveExpired: false,
   files: loadCachedDriveCatalog(initialConfig.driveFolderId),
+  localSessionFiles: [],
   cachedPdfIds: new Set(),
+  indexedDocs: {},
+  indexingState: null, // { fileId, currentPage, totalPages, percent, stage }
   loadingFiles: false,
   filesError: '',
   progressMap: loadLocalProgressMap(),
@@ -80,9 +91,13 @@ const state = {
   pendingOpenAfterReconnect: null, // { file, targetPage }
 };
 
+/** @type {Map<string, Uint8Array>} */
+const localPdfBytesMap = new Map();
+
 let progressSaveTimer = null;
 let unsubscribeHighlights = null;
 let unsubscribeNotebooks = null;
+let activeIndexAbortController = null;
 let rulesWarningShown = false;
 
 // DOM references
@@ -282,8 +297,8 @@ function renderHeaderAuth() {
   headerAuthSlot.querySelector('#btn-header-signout')?.addEventListener('click', handleSignOut);
 }
 
-function renderAllViews() {
-  const viewState = {
+function buildViewState() {
+  return {
     firebaseReady: state.firebaseReady,
     driveConfigured: isGoogleDriveConfigured(state.config),
     user: state.user,
@@ -292,14 +307,20 @@ function renderAllViews() {
     folderId: state.config.driveFolderId,
     folderName: state.config.driveFolderName,
     files: state.files,
+    localSessionFiles: state.localSessionFiles,
     cachedPdfIds: state.cachedPdfIds,
+    indexedDocs: state.indexedDocs,
+    indexingState: state.indexingState,
     loadingFiles: state.loadingFiles,
     filesError: state.filesError,
     progressMap: state.progressMap,
     highlights: getAllHighlights(),
     notebooks: getAllNotebooks(),
   };
+}
 
+function renderAllViews() {
+  const viewState = buildViewState();
   renderHeaderAuth();
   updateReconnectBanner();
   libraryView.render(viewState);
@@ -339,6 +360,10 @@ async function handleFirebaseLogin() {
 
 async function handleSignOut() {
   try {
+    if (activeIndexAbortController) {
+      activeIndexAbortController.abort();
+      activeIndexAbortController = null;
+    }
     if (unsubscribeHighlights) {
       unsubscribeHighlights();
       unsubscribeHighlights = null;
@@ -349,14 +374,16 @@ async function handleSignOut() {
     }
     await signOutUser();
     clearCachedDriveCatalog();
-    await clearCachedPdfs();
+    await Promise.all([clearCachedPdfs(), clearSearchIndex()]);
     state.files = [];
     state.cachedPdfIds = new Set();
+    state.indexedDocs = {};
+    state.indexingState = null;
     state.cloudHighlights = [];
     state.cloudNotebooks = [];
     state.driveConnected = false;
     state.driveExpired = false;
-    showToast('Você saiu da sua conta e o cache local foi limpo.', 'info');
+    showToast('Você saiu da sua conta e o cache/índice local foi limpo.', 'info');
     renderAllViews();
   } catch (err) {
     showToast(err?.message || 'Erro ao sair.', 'error');
@@ -367,10 +394,6 @@ function getDriveHintEmail() {
   return state.user?.email || '';
 }
 
-/**
- * Conecta ou reconecta o Google Drive (GIS OAuth com `hint` + `prompt: ''`)
- * preservando exatamente o documento e página atual.
- */
 async function handleConnectOrReconnectDrive({ interactive = true, silent = false } = {}) {
   if (!isGoogleDriveConfigured(state.config)) {
     if (!silent) openConfigModal();
@@ -463,13 +486,28 @@ async function refreshDriveFiles({ interactiveOnExpired = false } = {}) {
   }
 }
 
-/**
- * Abre um PDF do Google Drive:
- * 1. Se já estiver aberto no leitor -> salta instantaneamente para a página.
- * 2. Se estiver no cache local IndexedDB -> abre instantaneamente SEM precisar conectar o Drive!
- * 3. Caso contrário, baixa do Drive (usando renovação rápida com `hint` no clique do usuário se necessário)
- *    e salva no cache local IndexedDB para próximas aberturas.
- */
+async function openAnyFile(file, explicitPage = null) {
+  if (file?.source === 'local') {
+    const bytes = localPdfBytesMap.get(file.id);
+    if (!bytes) {
+      showToast('Selecione novamente esse PDF local pelo botão "PDF local".', 'info');
+      return;
+    }
+    const targetPage = explicitPage || state.progressMap[file.id]?.lastPage || 1;
+    const currentReaderState = readerView.getState();
+    if (currentReaderState.file?.id === file.id && currentReaderState.totalPages > 0) {
+      switchTab('reader');
+      await readerView.jumpToPage(targetPage);
+      return;
+    }
+    switchTab('reader');
+    readerView.setPendingFile(file, targetPage);
+    await readerView.loadBytes(file, new Uint8Array(bytes), targetPage, getHighlightsForFile(file.id));
+    return;
+  }
+  await openDrivePdf(file, explicitPage);
+}
+
 async function openDrivePdf(file, explicitPage = null) {
   const savedProgress = state.progressMap[file.id];
   const targetPage = explicitPage || savedProgress?.lastPage || 1;
@@ -484,7 +522,6 @@ async function openDrivePdf(file, explicitPage = null) {
   switchTab('reader');
   readerView.setPendingFile(file, targetPage);
 
-  // 1. Tenta abrir direto do cache local IndexedDB (zero login do Drive!)
   const cachedBytes = await getCachedPdfBytes(file.id, file.modifiedTime || '');
   if (cachedBytes) {
     readerView.showLoading(`Abrindo "${file.name}"`, 'Carregando do cache local do dispositivo...', 75);
@@ -493,7 +530,6 @@ async function openDrivePdf(file, explicitPage = null) {
     return;
   }
 
-  // 2. Não está em cache local: garante token do Drive direto no gesto do usuário (sem tela de erro intermediária)
   readerView.showLoading(`Baixando "${file.name}"`, 'Conectando ao Google Drive...', 10);
 
   try {
@@ -510,7 +546,6 @@ async function openDrivePdf(file, explicitPage = null) {
       },
     });
 
-    // Salva em cache local IndexedDB em segundo plano para abrir sem login nas próximas vezes
     saveCachedPdfBytes(file, bytes)
       .then(() => listCachedPdfIds())
       .then((ids) => {
@@ -564,7 +599,15 @@ async function openLocalPdf(fileObject) {
 
   try {
     const buffer = await fileObject.arrayBuffer();
-    await readerView.loadBytes(fileMeta, new Uint8Array(buffer), savedPage, getHighlightsForFile(fileMeta.id));
+    const bytes = new Uint8Array(buffer);
+    localPdfBytesMap.set(fileMeta.id, bytes);
+
+    // Mantém o PDF local visível na Biblioteca durante a sessão (permite indexar e testar busca!)
+    if (!state.localSessionFiles.some((f) => f.id === fileMeta.id)) {
+      state.localSessionFiles = [fileMeta, ...state.localSessionFiles];
+    }
+
+    await readerView.loadBytes(fileMeta, new Uint8Array(bytes), savedPage, getHighlightsForFile(fileMeta.id));
     showToast(`Documento "${fileObject.name}" aberto.`, 'success');
   } catch (err) {
     readerView.showError('Erro ao abrir PDF local', err?.message || 'Arquivo PDF inválido.');
@@ -574,6 +617,7 @@ async function openLocalPdf(fileObject) {
 function handlePageChanged({ file, page, totalPages }) {
   if (!file?.id) return;
 
+  const existingTags = state.progressMap[file.id]?.tags;
   state.progressMap[file.id] = {
     ...(state.progressMap[file.id] || {}),
     fileId: file.id,
@@ -593,11 +637,164 @@ function handlePageChanged({ file, page, totalPages }) {
         fileName: file.name,
         lastPage: page,
         totalPages,
+        ...(Array.isArray(existingTags) ? { tags: existingTags } : {}),
       }).catch((err) => {
         console.warn('[main] Não foi possível sincronizar última página no Firestore:', err?.message || err);
       });
     }, 800);
   }
+}
+
+// ============================================================================
+// Etapa 3: Indexação em Lotes (IndexedDB), Busca Rápida e Tópicos/Tags
+// ============================================================================
+
+async function handleIndexPdf(file) {
+  if (!file?.id || state.indexingState) return;
+
+  activeIndexAbortController = new AbortController();
+  const signal = activeIndexAbortController.signal;
+
+  state.indexingState = {
+    fileId: file.id,
+    currentPage: 0,
+    totalPages: 0,
+    percent: 4,
+    stage: 'Preparando PDF...',
+  };
+  libraryView.refreshDynamic(buildViewState());
+
+  try {
+    let bytes = null;
+    if (file.source === 'local') {
+      bytes = localPdfBytesMap.get(file.id) || null;
+      if (!bytes) {
+        throw new Error('Reabra este PDF local para indexar.');
+      }
+    } else {
+      bytes = await getCachedPdfBytes(file.id, file.modifiedTime || '');
+      if (!bytes) {
+        state.indexingState.stage = 'Baixando do Drive...';
+        libraryView.refreshDynamic(buildViewState());
+
+        bytes = await downloadPdfBytes(file.id, {
+          clientId: state.config.googleClientId,
+          interactive: !hasValidAccessToken(),
+          hint: getDriveHintEmail(),
+          onProgress: ({ percent }) => {
+            if (!state.indexingState) return;
+            state.indexingState.stage = 'Baixando do Drive...';
+            state.indexingState.percent = Math.min(25, Math.round((percent || 20) * 0.25));
+            libraryView.refreshDynamic(buildViewState());
+          },
+        });
+
+        await saveCachedPdfBytes(file, bytes);
+        state.cachedPdfIds = await listCachedPdfIds();
+        state.driveConnected = hasValidAccessToken();
+        state.driveExpired = false;
+      }
+    }
+
+    const meta = await indexPdfInBatches(file, bytes, {
+      signal,
+      onProgress: ({ currentPage, totalPages, percent }) => {
+        state.indexingState = {
+          fileId: file.id,
+          currentPage,
+          totalPages,
+          percent,
+          stage: 'Indexando páginas em lotes...',
+        };
+        libraryView.refreshDynamic(buildViewState());
+      },
+    });
+
+    state.indexedDocs[file.id] = meta;
+    showToast(`"${file.name}" indexado (${meta.totalPages} páginas prontas para busca).`, 'success');
+  } catch (err) {
+    if (err?.name === 'AbortError') {
+      showToast('Indexação cancelada.', 'info');
+    } else if (err instanceof DriveAuthError) {
+      state.driveConnected = false;
+      state.driveExpired = true;
+      updateReconnectBanner();
+      showToast('Conecte o Google Drive para baixar e indexar este PDF.', 'error');
+    } else {
+      console.error('[main] Erro ao indexar PDF:', err);
+      showToast(err?.message || 'Não foi possível indexar este PDF.', 'error');
+    }
+  } finally {
+    activeIndexAbortController = null;
+    state.indexingState = null;
+    renderAllViews();
+  }
+}
+
+function handleCancelIndexing() {
+  if (activeIndexAbortController) {
+    activeIndexAbortController.abort();
+  }
+}
+
+async function handleOpenSearchHit(hit) {
+  if (!hit?.fileId) return;
+  const combined = [...state.localSessionFiles, ...state.files];
+  const matched = combined.find((f) => f.id === hit.fileId);
+
+  if (matched) {
+    await openAnyFile(matched, hit.pageNumber);
+    return;
+  }
+
+  if (String(hit.fileId).startsWith('local_')) {
+    showToast('Abra novamente esse PDF local para visualizar a página encontrada.', 'info');
+    return;
+  }
+
+  await openDrivePdf(
+    { id: hit.fileId, name: hit.fileName || 'Documento.pdf', source: 'drive' },
+    hit.pageNumber
+  );
+}
+
+function handleEditDocumentTags(file) {
+  const existing = state.progressMap[file.id] || {};
+  const currentTags = Array.isArray(existing.tags) ? existing.tags : [];
+
+  openDocumentTagsModal(modalRoot, {
+    file,
+    currentTags,
+    onSave: async (nextTags) => {
+      const lastPage = Math.max(1, Number(existing.lastPage) || 1);
+      const totalPages = Math.max(lastPage, Number(existing.totalPages) || lastPage);
+
+      state.progressMap[file.id] = {
+        ...existing,
+        fileId: file.id,
+        fileName: file.name,
+        lastPage,
+        totalPages,
+        tags: nextTags,
+        updatedAt: { seconds: Math.floor(Date.now() / 1000) },
+      };
+      saveLocalProgressMap(state.progressMap);
+
+      if (state.user && file.source === 'drive') {
+        await saveDocumentProgress(state.user.uid, {
+          fileId: file.id,
+          fileName: file.name,
+          lastPage,
+          totalPages,
+          tags: nextTags,
+        });
+        showToast('Tópicos sincronizados no Firestore.', 'success');
+      } else {
+        showToast('Tópicos salvos.', 'success');
+      }
+      renderAllViews();
+    },
+  });
 }
 
 // ============================================================================
@@ -771,7 +968,6 @@ async function persistDeleteNotebook(notebookId) {
   state.localNotebooks = state.localNotebooks.filter((n) => n.id !== notebookId);
   saveLocalNotebooks(state.localNotebooks);
 
-  // Move itens locais daquele caderno de volta para "Sem caderno" (sem apagar os grifos)
   state.localHighlights = state.localHighlights.map((h) =>
     h.notebookId === notebookId ? { ...h, notebookId: '' } : h
   );
@@ -854,6 +1050,11 @@ async function handleJumpToHighlight(highlight, resolvedFileName) {
   }
 
   if (String(highlight.fileId || '').startsWith('local_')) {
+    const localFile = state.localSessionFiles.find((f) => f.id === highlight.fileId);
+    if (localFile) {
+      await openAnyFile(localFile, highlight.pageNumber);
+      return;
+    }
     showToast('Abra novamente esse PDF local pelo botão "PDF local" para voltar à página.', 'info');
     switchTab('reader');
     return;
@@ -1019,8 +1220,12 @@ const libraryView = createLibraryView(panels.library, {
   onFirebaseLogin: handleFirebaseLogin,
   onConnectDrive: () => handleConnectOrReconnectDrive({ interactive: true }),
   onRefreshDrive: () => refreshDriveFiles({ interactiveOnExpired: true }),
-  onOpenDriveFile: (file) => openDrivePdf(file),
+  onOpenFile: (file) => openAnyFile(file),
   onOpenLocalFile: openLocalPdf,
+  onIndexFile: handleIndexPdf,
+  onCancelIndexing: handleCancelIndexing,
+  onOpenSearchHit: handleOpenSearchHit,
+  onEditDocumentTags: handleEditDocumentTags,
 });
 
 const readerView = createReaderView(panels.reader, {
@@ -1098,10 +1303,11 @@ if (document.readyState === 'complete') {
   window.addEventListener('load', tryInitGis);
 }
 
-// Carrega IDs de PDFs já salvos em cache offline no dispositivo
-listCachedPdfIds()
-  .then((ids) => {
-    state.cachedPdfIds = ids;
+// Carrega metadados de cache offline e índice de busca IndexedDB na inicialização
+Promise.all([listCachedPdfIds(), listIndexedDocuments()])
+  .then(([cachedIds, indexedDocs]) => {
+    state.cachedPdfIds = cachedIds;
+    state.indexedDocs = indexedDocs;
     renderAllViews();
   })
   .catch(() => {});
