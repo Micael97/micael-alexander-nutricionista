@@ -11,14 +11,14 @@ export const STORAGE_CONFIG_KEY = 'man_public_config_v1';
 
 export const DEFAULT_PUBLIC_CONFIG = {
   firebaseConfig: {
-    apiKey: '',
-    authDomain: '',
-    projectId: '',
-    storageBucket: '',
-    messagingSenderId: '',
-    appId: '',
+    apiKey: 'AIzaSyD175tOARmz4zT3Q0DczBQqtDp0eWbNUUk',
+    authDomain: 'micael-alexander-nutricionist.firebaseapp.com',
+    projectId: 'micael-alexander-nutricionist',
+    storageBucket: 'micael-alexander-nutricionist.firebasestorage.app',
+    messagingSenderId: '597704263607',
+    appId: '1:597704263607:web:d50704f8d6a6b170584a32',
   },
-  googleClientId: '',
+  googleClientId: '597704263607-94ms6ejplbbb64u991a00ofca05r5qm0.apps.googleusercontent.com',
   driveFolderId: '',
   driveFolderName: '',
 };
@@ -53,9 +53,14 @@ export function loadAppConfig() {
     saved = {};
   }
 
+  const savedFb = saved.firebaseConfig || {};
   const mergedFirebase = {
-    ...DEFAULT_PUBLIC_CONFIG.firebaseConfig,
-    ...(saved.firebaseConfig || {}),
+    apiKey: (savedFb.apiKey || DEFAULT_PUBLIC_CONFIG.firebaseConfig.apiKey || '').trim(),
+    authDomain: (savedFb.authDomain || DEFAULT_PUBLIC_CONFIG.firebaseConfig.authDomain || '').trim(),
+    projectId: (savedFb.projectId || DEFAULT_PUBLIC_CONFIG.firebaseConfig.projectId || '').trim(),
+    storageBucket: (savedFb.storageBucket || DEFAULT_PUBLIC_CONFIG.firebaseConfig.storageBucket || '').trim(),
+    messagingSenderId: (savedFb.messagingSenderId || DEFAULT_PUBLIC_CONFIG.firebaseConfig.messagingSenderId || '').trim(),
+    appId: (savedFb.appId || DEFAULT_PUBLIC_CONFIG.firebaseConfig.appId || '').trim(),
   };
 
   return {

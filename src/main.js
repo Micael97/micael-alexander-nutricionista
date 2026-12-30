@@ -449,6 +449,12 @@ async function syncUserCloudData(user) {
         driveFolderId: prefs.driveFolderId,
         driveFolderName: prefs.driveFolderName || '',
       });
+    } else if (!prefs?.driveFolderId && state.config.driveFolderId) {
+      // Garante que a pasta salva anteriormente no PC suba para o Firestore para o celular receber
+      saveUserPreferences(user.uid, {
+        driveFolderId: state.config.driveFolderId,
+        driveFolderName: state.config.driveFolderName || '',
+      }).catch(() => {});
     }
 
     if (cloudProgress && Object.keys(cloudProgress).length > 0) {
@@ -544,12 +550,17 @@ onDriveAuthChange(({ connected, expired }) => {
   renderAllViews();
 });
 
-// Tenta inicializar GIS quando o script externo terminar de carregar
-window.addEventListener('load', () => {
+// Inicializa GIS assim que o script externo estiver disponível
+const tryInitGis = () => {
   if (isGoogleDriveConfigured(state.config)) {
     initGoogleDriveAuth(state.config.googleClientId);
   }
-});
+};
+if (document.readyState === 'complete') {
+  tryInitGis();
+} else {
+  window.addEventListener('load', tryInitGis);
+}
 
 // Boot inicial
 renderAllViews();
