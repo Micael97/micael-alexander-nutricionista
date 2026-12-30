@@ -2,8 +2,8 @@
  * Ponto de entrada principal (ES Module) — Micael Alexander Nutricionista
  * Orquestra:
  * - Navegação entre abas (Biblioteca, Leitor, Caderno)
- * - Autenticação Firebase (Google Sign-In) + sync em tempo real de progresso, pasta e grifos/notas no Firestore
- * - Autenticação Google Drive (GIS em memória) + recuperação de expiração sem perder página
+ * - Firebase Auth (Google) + sync em tempo real de progresso, pasta, grifos/notas e Cadernos no Firestore
+ * - Google Drive (GIS em memória com login hint + cache local do catálogo e de PDFs em IndexedDB)
  * - Leitor híbrido PDF.js (Modo Original + Modo Refluxo horizontal) com menu contextual de grifos
  */
 
@@ -26,6 +26,11 @@ import {
   updateHighlight,
   deleteHighlight,
   generateHighlightId,
+  subscribeUserNotebooks,
+  createNotebook,
+  updateNotebook,
+  deleteNotebook,
+  generateNotebookId,
 } from './services/firebaseService.js';
 import {
   initGoogleDriveAuth,
@@ -35,33 +40,50 @@ import {
   DriveAuthError,
 } from './services/googleDriveAuth.js';
 import { getDriveFolderInfo, listPdfsInFolder, downloadPdfBytes } from './services/driveService.js';
+import {
+  getCachedPdfBytes,
+  saveCachedPdfBytes,
+  listCachedPdfIds,
+  clearCachedPdfs,
+  loadCachedDriveCatalog,
+  saveCachedDriveCatalog,
+  clearCachedDriveCatalog,
+} from './services/pdfCacheService.js';
 import { createLibraryView } from './ui/libraryView.js';
 import { createReaderView } from './ui/readerView.js';
 import { createNotebookView } from './ui/notebookView.js';
 import { openSetupModal } from './ui/setupModal.js';
-import { openHighlightModal } from './ui/highlightModal.js';
+import { openHighlightModal, openNotebookEditorModal } from './ui/highlightModal.js';
 
 const LOCAL_PROGRESS_KEY = 'man_local_progress_v1';
 const LOCAL_HIGHLIGHTS_KEY = 'man_local_highlights_v1';
+const LOCAL_NOTEBOOKS_KEY = 'man_local_notebooks_v1';
+
+const initialConfig = loadAppConfig();
 
 const state = {
   activeTab: 'library',
-  config: loadAppConfig(),
+  config: initialConfig,
   firebaseReady: false,
   user: null,
   driveConnected: false,
   driveExpired: false,
-  files: [],
+  files: loadCachedDriveCatalog(initialConfig.driveFolderId),
+  cachedPdfIds: new Set(),
   loadingFiles: false,
   filesError: '',
   progressMap: loadLocalProgressMap(),
   cloudHighlights: [],
   localHighlights: loadLocalHighlights(),
+  cloudNotebooks: [],
+  localNotebooks: loadLocalNotebooks(),
   pendingOpenAfterReconnect: null, // { file, targetPage }
 };
 
 let progressSaveTimer = null;
 let unsubscribeHighlights = null;
+let unsubscribeNotebooks = null;
+let rulesWarningShown = false;
 
 // DOM references
 const headerAuthSlot = document.getElementById('header-auth-slot');
@@ -91,7 +113,7 @@ function saveLocalProgressMap(map) {
   try {
     window.localStorage.setItem(LOCAL_PROGRESS_KEY, JSON.stringify(map));
   } catch {
-    // ignora erro de quota
+    // ignora
   }
 }
 
@@ -109,7 +131,25 @@ function saveLocalHighlights(items) {
   try {
     window.localStorage.setItem(LOCAL_HIGHLIGHTS_KEY, JSON.stringify(items));
   } catch {
-    // ignora erro de quota
+    // ignora
+  }
+}
+
+function loadLocalNotebooks() {
+  try {
+    const raw = window.localStorage.getItem(LOCAL_NOTEBOOKS_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveLocalNotebooks(items) {
+  try {
+    window.localStorage.setItem(LOCAL_NOTEBOOKS_KEY, JSON.stringify(items));
+  } catch {
+    // ignora
   }
 }
 
@@ -128,6 +168,19 @@ function getAllHighlights() {
     const msB = typeof b.updatedAt?.toMillis === 'function' ? b.updatedAt.toMillis() : (b.updatedAt?.seconds || 0) * 1000;
     return msB - msA;
   });
+}
+
+function getAllNotebooks() {
+  const byId = new Map();
+  for (const nb of state.cloudNotebooks) {
+    byId.set(nb.id, nb);
+  }
+  for (const nb of state.localNotebooks) {
+    if (!byId.has(nb.id)) {
+      byId.set(nb.id, nb);
+    }
+  }
+  return Array.from(byId.values()).sort((a, b) => (a.name || '').localeCompare(b.name || '', 'pt-BR'));
 }
 
 function getHighlightsForFile(fileId) {
@@ -149,7 +202,7 @@ function showToast(message, variant = 'info') {
   toastRoot.appendChild(toast);
   window.setTimeout(() => {
     toast.remove();
-  }, 3800);
+  }, 4200);
 }
 
 function escapeHtml(str = '') {
@@ -161,6 +214,19 @@ function escapeHtml(str = '') {
     .replace(/'/g, '&#39;');
 }
 
+function isPermissionDeniedError(err) {
+  return err?.code === 'permission-denied' || String(err?.message || '').includes('Missing or insufficient permissions');
+}
+
+function notifyFirestoreRulesUpdateNeeded() {
+  if (rulesWarningShown) return;
+  rulesWarningShown = true;
+  showToast(
+    'Publique o firestore.rules atualizado no Firebase Console para sincronizar Cadernos na nuvem (salvo localmente por enquanto).',
+    'info'
+  );
+}
+
 function updateReconnectBanner() {
   const shouldShow = state.driveExpired && isGoogleDriveConfigured(state.config);
   reconnectBanner.classList.toggle('is-hidden', !shouldShow);
@@ -170,7 +236,7 @@ function updateReconnectBanner() {
     if (readerState.file) {
       reconnectDetail.textContent = `Você estava na pág. ${readerState.currentPage} de "${readerState.file.name}". Reconecte sem perder o ponto de leitura.`;
     } else {
-      reconnectDetail.textContent = 'Reconecte sua conta do Google Drive para listar e abrir seus PDFs.';
+      reconnectDetail.textContent = 'Reconecte sua conta do Google Drive para atualizar ou baixar novos PDFs.';
     }
   }
 }
@@ -226,10 +292,12 @@ function renderAllViews() {
     folderId: state.config.driveFolderId,
     folderName: state.config.driveFolderName,
     files: state.files,
+    cachedPdfIds: state.cachedPdfIds,
     loadingFiles: state.loadingFiles,
     filesError: state.filesError,
     progressMap: state.progressMap,
     highlights: getAllHighlights(),
+    notebooks: getAllNotebooks(),
   };
 
   renderHeaderAuth();
@@ -275,37 +343,52 @@ async function handleSignOut() {
       unsubscribeHighlights();
       unsubscribeHighlights = null;
     }
+    if (unsubscribeNotebooks) {
+      unsubscribeNotebooks();
+      unsubscribeNotebooks = null;
+    }
     await signOutUser();
+    clearCachedDriveCatalog();
+    await clearCachedPdfs();
     state.files = [];
+    state.cachedPdfIds = new Set();
     state.cloudHighlights = [];
+    state.cloudNotebooks = [];
     state.driveConnected = false;
     state.driveExpired = false;
-    showToast('Você saiu da sua conta.', 'info');
+    showToast('Você saiu da sua conta e o cache local foi limpo.', 'info');
     renderAllViews();
   } catch (err) {
     showToast(err?.message || 'Erro ao sair.', 'error');
   }
 }
 
+function getDriveHintEmail() {
+  return state.user?.email || '';
+}
+
 /**
- * Conecta ou reconecta o Google Drive (GIS OAuth) preservando exatamente o documento e página atual.
+ * Conecta ou reconecta o Google Drive (GIS OAuth com `hint` + `prompt: ''`)
+ * preservando exatamente o documento e página atual.
  */
-async function handleConnectOrReconnectDrive({ interactive = true } = {}) {
+async function handleConnectOrReconnectDrive({ interactive = true, silent = false } = {}) {
   if (!isGoogleDriveConfigured(state.config)) {
-    openConfigModal();
-    return;
+    if (!silent) openConfigModal();
+    return false;
   }
 
   try {
     await getDriveAccessToken({
       clientId: state.config.googleClientId,
       interactive,
+      prompt: '',
+      hint: getDriveHintEmail(),
     });
 
     state.driveConnected = true;
     state.driveExpired = false;
     updateReconnectBanner();
-    showToast('Google Drive conectado.', 'success');
+    if (!silent) showToast('Google Drive conectado.', 'success');
 
     if (state.pendingOpenAfterReconnect) {
       const pending = state.pendingOpenAfterReconnect;
@@ -318,17 +401,21 @@ async function handleConnectOrReconnectDrive({ interactive = true } = {}) {
     } else {
       renderAllViews();
     }
+    return true;
   } catch (err) {
-    if (err instanceof DriveAuthError && err.code === 'POPUP_BLOCKED') {
-      showToast('O navegador bloqueou o popup do Google. Permita popups para este site e tente novamente.', 'error');
-    } else {
-      showToast(err?.message || 'Não foi possível autorizar o Google Drive.', 'error');
+    if (!silent) {
+      if (err instanceof DriveAuthError && err.code === 'POPUP_BLOCKED') {
+        showToast('O navegador bloqueou o popup do Google. Permita popups para este site e tente novamente.', 'error');
+      } else {
+        showToast(err?.message || 'Não foi possível autorizar o Google Drive.', 'error');
+      }
     }
     renderAllViews();
+    return false;
   }
 }
 
-async function refreshDriveFiles() {
+async function refreshDriveFiles({ interactiveOnExpired = false } = {}) {
   if (!state.config.driveFolderId) {
     renderAllViews();
     return;
@@ -339,7 +426,11 @@ async function refreshDriveFiles() {
   renderAllViews();
 
   try {
-    const authOpts = { clientId: state.config.googleClientId, interactive: false };
+    const authOpts = {
+      clientId: state.config.googleClientId,
+      interactive: interactiveOnExpired,
+      hint: getDriveHintEmail(),
+    };
     const [folderInfo, files] = await Promise.all([
       getDriveFolderInfo(state.config.driveFolderId, authOpts).catch(() => null),
       listPdfsInFolder(state.config.driveFolderId, authOpts),
@@ -356,6 +447,7 @@ async function refreshDriveFiles() {
     }
 
     state.files = files;
+    saveCachedDriveCatalog(state.config.driveFolderId, files);
     state.driveConnected = hasValidAccessToken();
     state.driveExpired = false;
   } catch (err) {
@@ -371,11 +463,17 @@ async function refreshDriveFiles() {
   }
 }
 
+/**
+ * Abre um PDF do Google Drive:
+ * 1. Se já estiver aberto no leitor -> salta instantaneamente para a página.
+ * 2. Se estiver no cache local IndexedDB -> abre instantaneamente SEM precisar conectar o Drive!
+ * 3. Caso contrário, baixa do Drive (usando renovação rápida com `hint` no clique do usuário se necessário)
+ *    e salva no cache local IndexedDB para próximas aberturas.
+ */
 async function openDrivePdf(file, explicitPage = null) {
   const savedProgress = state.progressMap[file.id];
   const targetPage = explicitPage || savedProgress?.lastPage || 1;
 
-  // Se o mesmo documento já estiver aberto no leitor, apenas salta para a página sem baixar de novo!
   const currentReaderState = readerView.getState();
   if (currentReaderState.file?.id === file.id && currentReaderState.totalPages > 0) {
     switchTab('reader');
@@ -385,12 +483,24 @@ async function openDrivePdf(file, explicitPage = null) {
 
   switchTab('reader');
   readerView.setPendingFile(file, targetPage);
+
+  // 1. Tenta abrir direto do cache local IndexedDB (zero login do Drive!)
+  const cachedBytes = await getCachedPdfBytes(file.id, file.modifiedTime || '');
+  if (cachedBytes) {
+    readerView.showLoading(`Abrindo "${file.name}"`, 'Carregando do cache local do dispositivo...', 75);
+    state.pendingOpenAfterReconnect = null;
+    await readerView.loadBytes(file, cachedBytes, targetPage, getHighlightsForFile(file.id));
+    return;
+  }
+
+  // 2. Não está em cache local: garante token do Drive direto no gesto do usuário (sem tela de erro intermediária)
   readerView.showLoading(`Baixando "${file.name}"`, 'Conectando ao Google Drive...', 10);
 
   try {
     const bytes = await downloadPdfBytes(file.id, {
       clientId: state.config.googleClientId,
-      interactive: false,
+      interactive: !hasValidAccessToken(),
+      hint: getDriveHintEmail(),
       onProgress: ({ loaded, total, percent }) => {
         const mbLoaded = (loaded / (1024 * 1024)).toFixed(1);
         const subtitle = total
@@ -400,18 +510,32 @@ async function openDrivePdf(file, explicitPage = null) {
       },
     });
 
+    // Salva em cache local IndexedDB em segundo plano para abrir sem login nas próximas vezes
+    saveCachedPdfBytes(file, bytes)
+      .then(() => listCachedPdfIds())
+      .then((ids) => {
+        state.cachedPdfIds = ids;
+        renderAllViews();
+      })
+      .catch(() => {});
+
+    state.driveConnected = hasValidAccessToken();
+    state.driveExpired = false;
     state.pendingOpenAfterReconnect = null;
     await readerView.loadBytes(file, bytes, targetPage, getHighlightsForFile(file.id));
   } catch (err) {
-    if (err instanceof DriveAuthError && (err.code === 'AUTH_EXPIRED' || err.code === 'NOT_AUTHENTICATED')) {
+    if (
+      err instanceof DriveAuthError &&
+      (err.code === 'AUTH_EXPIRED' || err.code === 'NOT_AUTHENTICATED' || err.code === 'POPUP_BLOCKED')
+    ) {
       state.driveConnected = false;
       state.driveExpired = true;
       state.pendingOpenAfterReconnect = { file, targetPage };
       updateReconnectBanner();
 
       readerView.showError(
-        'Sessão do Google Drive expirada',
-        `Reconecte o Google Drive para abrir "${file.name}" diretamente na página ${targetPage}.`,
+        'Conecte o Google Drive para baixar este PDF',
+        `Clique em "Reconectar Drive" para baixar "${file.name}" na página ${targetPage}. Depois disso ele ficará salvo em cache local neste dispositivo.`,
         { showReconnect: true }
       );
       return;
@@ -477,94 +601,208 @@ function handlePageChanged({ file, page, totalPages }) {
 }
 
 // ============================================================================
-// Etapa 2: Persistência de Grifos e Notas (Firestore + fallback local para PDF local)
+// Grifos, Notas Livres e Cadernos Personalizados (Firestore + fallback local)
 // ============================================================================
 
-async function persistNewHighlight(draft, { color, note = '' }) {
-  const isLocalFile = String(draft.fileId || '').startsWith('local_');
+async function persistNewHighlight(draft, { color, note = '', notebookId = '', selectedText, entryType = 'highlight' }) {
+  const effectiveFileId = entryType === 'manual' ? '__manual__' : draft.fileId;
+  const effectiveText = selectedText !== undefined ? selectedText : draft.selectedText;
+  const isLocalFile = String(effectiveFileId || '').startsWith('local_');
   const nowSec = Math.floor(Date.now() / 1000);
   const id = generateHighlightId();
 
   if (state.user && !isLocalFile) {
-    await createHighlight(state.user.uid, {
-      id,
-      fileId: draft.fileId,
-      pageNumber: draft.pageNumber,
-      selectedText: draft.selectedText,
-      contextBefore: draft.contextBefore || '',
-      contextAfter: draft.contextAfter || '',
-      color,
-      note,
-    });
-    showToast(note?.trim() ? 'Grifo e nota salvos no Firestore.' : 'Grifo sincronizado no Firestore.', 'success');
-    return;
+    try {
+      await createHighlight(state.user.uid, {
+        id,
+        fileId: effectiveFileId,
+        pageNumber: entryType === 'manual' ? 1 : draft.pageNumber,
+        selectedText: effectiveText,
+        contextBefore: draft.contextBefore || '',
+        contextAfter: draft.contextAfter || '',
+        color,
+        note,
+        notebookId,
+        entryType,
+      });
+      showToast(
+        entryType === 'manual'
+          ? 'Nota adicionada ao caderno no Firestore.'
+          : note?.trim()
+            ? 'Grifo e nota salvos no Firestore.'
+            : 'Grifo sincronizado no Firestore.',
+        'success'
+      );
+      return;
+    } catch (err) {
+      if (!isPermissionDeniedError(err)) throw err;
+      notifyFirestoreRulesUpdateNeeded();
+    }
   }
 
-  // Fallback local (PDF local de teste ou modo sem login Firebase)
   const localItem = {
     id,
-    fileId: draft.fileId,
-    pageNumber: draft.pageNumber,
-    selectedText: draft.selectedText,
+    fileId: effectiveFileId,
+    pageNumber: entryType === 'manual' ? 1 : draft.pageNumber || 1,
+    selectedText: effectiveText,
     contextBefore: draft.contextBefore || '',
     contextAfter: draft.contextAfter || '',
     color: color || 'yellow',
     note: String(note || '').trim(),
+    notebookId: String(notebookId || '').trim(),
+    entryType,
     createdAt: { seconds: nowSec },
     updatedAt: { seconds: nowSec },
   };
   state.localHighlights = [localItem, ...state.localHighlights];
   saveLocalHighlights(state.localHighlights);
   renderAllViews();
-  showToast(
-    isLocalFile
-      ? 'Grifo salvo localmente (PDF local).'
-      : 'Grifo salvo localmente. Faça login para sincronizar na nuvem.',
-    'success'
-  );
+  showToast(entryType === 'manual' ? 'Nota salva no caderno.' : 'Grifo salvo localmente.', 'success');
 }
 
-async function persistUpdateHighlight(highlight, { color, note }) {
+async function persistUpdateHighlight(highlight, { color, note, notebookId, selectedText }) {
   const isLocal = state.localHighlights.some((h) => h.id === highlight.id);
 
   if (state.user && !isLocal) {
-    await updateHighlight(state.user.uid, highlight.id, { color, note });
-    showToast('Alterações sincronizadas no Firestore.', 'success');
-    return;
+    try {
+      await updateHighlight(state.user.uid, highlight.id, { color, note, notebookId, selectedText });
+      showToast('Alterações salvas no Firestore.', 'success');
+      return;
+    } catch (err) {
+      if (!isPermissionDeniedError(err)) throw err;
+      notifyFirestoreRulesUpdateNeeded();
+    }
   }
 
   const nowSec = Math.floor(Date.now() / 1000);
-  state.localHighlights = state.localHighlights.map((h) =>
-    h.id === highlight.id
-      ? { ...h, color, note: String(note || '').trim(), updatedAt: { seconds: nowSec } }
-      : h
-  );
+  const existsLocal = state.localHighlights.some((h) => h.id === highlight.id);
+  const updated = {
+    ...highlight,
+    ...(color !== undefined ? { color } : {}),
+    ...(note !== undefined ? { note: String(note || '').trim() } : {}),
+    ...(notebookId !== undefined ? { notebookId: String(notebookId || '').trim() } : {}),
+    ...(selectedText !== undefined && selectedText.trim() ? { selectedText: selectedText.trim() } : {}),
+    updatedAt: { seconds: nowSec },
+  };
+
+  if (existsLocal) {
+    state.localHighlights = state.localHighlights.map((h) => (h.id === highlight.id ? updated : h));
+  } else {
+    state.localHighlights = [updated, ...state.localHighlights];
+  }
   saveLocalHighlights(state.localHighlights);
   renderAllViews();
-  showToast('Grifo atualizado.', 'success');
+  showToast('Item atualizado.', 'success');
 }
 
 async function persistDeleteHighlight(highlightId) {
   const isLocal = state.localHighlights.some((h) => h.id === highlightId);
+  const isCloud = state.cloudHighlights.some((h) => h.id === highlightId);
 
-  if (state.user && !isLocal) {
+  if (state.user && isCloud) {
     await deleteHighlight(state.user.uid, highlightId);
-    showToast('Grifo removido do Firestore.', 'info');
-    return;
+  }
+  if (isLocal) {
+    state.localHighlights = state.localHighlights.filter((h) => h.id !== highlightId);
+    saveLocalHighlights(state.localHighlights);
+  }
+  renderAllViews();
+  showToast('Item excluído do caderno.', 'info');
+}
+
+async function persistCreateNotebook({ name, description, color }) {
+  const id = generateNotebookId();
+  const nowSec = Math.floor(Date.now() / 1000);
+
+  if (state.user) {
+    try {
+      await createNotebook(state.user.uid, { id, name, description, color });
+      notebookView.selectNotebook(id);
+      showToast(`Caderno "${name}" criado no Firestore.`, 'success');
+      return;
+    } catch (err) {
+      if (!isPermissionDeniedError(err)) throw err;
+      notifyFirestoreRulesUpdateNeeded();
+    }
   }
 
-  state.localHighlights = state.localHighlights.filter((h) => h.id !== highlightId);
-  saveLocalHighlights(state.localHighlights);
+  const localNb = {
+    id,
+    name,
+    description: description || '',
+    color: color || 'green',
+    createdAt: { seconds: nowSec },
+    updatedAt: { seconds: nowSec },
+  };
+  state.localNotebooks = [localNb, ...state.localNotebooks];
+  saveLocalNotebooks(state.localNotebooks);
+  notebookView.selectNotebook(id);
   renderAllViews();
-  showToast('Grifo excluído.', 'info');
+  showToast(`Caderno "${name}" criado.`, 'success');
+}
+
+async function persistUpdateNotebook(notebook, { name, description, color }) {
+  const isCloud = state.cloudNotebooks.some((n) => n.id === notebook.id);
+  if (state.user && isCloud) {
+    try {
+      await updateNotebook(state.user.uid, notebook.id, { name, description, color });
+      showToast(`Caderno "${name}" atualizado.`, 'success');
+      return;
+    } catch (err) {
+      if (!isPermissionDeniedError(err)) throw err;
+      notifyFirestoreRulesUpdateNeeded();
+    }
+  }
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  state.localNotebooks = state.localNotebooks.map((n) =>
+    n.id === notebook.id ? { ...n, name, description, color, updatedAt: { seconds: nowSec } } : n
+  );
+  saveLocalNotebooks(state.localNotebooks);
+  renderAllViews();
+  showToast(`Caderno "${name}" atualizado.`, 'success');
+}
+
+async function persistDeleteNotebook(notebookId) {
+  const isCloud = state.cloudNotebooks.some((n) => n.id === notebookId);
+  if (state.user && isCloud) {
+    await deleteNotebook(state.user.uid, notebookId);
+  }
+  state.localNotebooks = state.localNotebooks.filter((n) => n.id !== notebookId);
+  saveLocalNotebooks(state.localNotebooks);
+
+  // Move itens locais daquele caderno de volta para "Sem caderno" (sem apagar os grifos)
+  state.localHighlights = state.localHighlights.map((h) =>
+    h.notebookId === notebookId ? { ...h, notebookId: '' } : h
+  );
+  saveLocalHighlights(state.localHighlights);
+
+  notebookView.selectNotebook('all');
+  renderAllViews();
+  showToast('Caderno excluído (os grifos foram mantidos em "Sem caderno").', 'info');
 }
 
 function handleOpenCreateHighlightModal(draft) {
   openHighlightModal(modalRoot, {
     mode: 'create',
     draft,
-    onSave: async ({ color, note }) => {
-      await persistNewHighlight(draft, { color, note });
+    notebooks: getAllNotebooks(),
+    onSave: async ({ color, note, notebookId }) => {
+      await persistNewHighlight(draft, { color, note, notebookId, entryType: 'highlight' });
+    },
+  });
+}
+
+function handleOpenCreateManualNoteModal(defaultNotebookId = '') {
+  openHighlightModal(modalRoot, {
+    mode: 'manual',
+    draft: { notebookId: defaultNotebookId },
+    notebooks: getAllNotebooks(),
+    onSave: async ({ color, note, notebookId, selectedText }) => {
+      await persistNewHighlight(
+        { fileId: '__manual__', pageNumber: 1 },
+        { color, note, notebookId, selectedText, entryType: 'manual' }
+      );
     },
   });
 }
@@ -574,8 +812,9 @@ function handleOpenEditHighlightModal(highlight, fileMeta) {
     mode: 'edit',
     highlight,
     draft: { fileName: fileMeta?.name || '' },
-    onSave: async ({ color, note }) => {
-      await persistUpdateHighlight(highlight, { color, note });
+    notebooks: getAllNotebooks(),
+    onSave: async ({ color, note, notebookId, selectedText }) => {
+      await persistUpdateHighlight(highlight, { color, note, notebookId, selectedText });
     },
     onDelete: async (hlId) => {
       await persistDeleteHighlight(hlId);
@@ -583,10 +822,31 @@ function handleOpenEditHighlightModal(highlight, fileMeta) {
   });
 }
 
+function handleOpenCreateNotebookModal() {
+  openNotebookEditorModal(modalRoot, {
+    mode: 'create',
+    onSave: async (payload) => {
+      await persistCreateNotebook(payload);
+    },
+  });
+}
+
+function handleOpenEditNotebookModal(notebook) {
+  openNotebookEditorModal(modalRoot, {
+    mode: 'edit',
+    notebook,
+    onSave: async (payload) => {
+      await persistUpdateNotebook(notebook, payload);
+    },
+    onDelete: async (nbId) => {
+      await persistDeleteNotebook(nbId);
+    },
+  });
+}
+
 async function handleJumpToHighlight(highlight, resolvedFileName) {
   const currentReader = readerView.getState();
 
-  // Se o mesmo documento já está carregado no leitor, vai direto à página!
   if (currentReader.file?.id === highlight.fileId && currentReader.totalPages > 0) {
     switchTab('reader');
     await readerView.jumpToPage(highlight.pageNumber);
@@ -612,7 +872,11 @@ function openConfigModal() {
   openSetupModal(modalRoot, state.config, {
     onToast: showToast,
     onSave: async (nextConfig) => {
+      const folderChanged = nextConfig.driveFolderId && nextConfig.driveFolderId !== state.config.driveFolderId;
       state.config = saveAppConfig(nextConfig);
+      if (folderChanged) {
+        state.files = loadCachedDriveCatalog(state.config.driveFolderId);
+      }
 
       if (state.user && state.config.driveFolderId) {
         saveUserPreferences(state.user.uid, {
@@ -640,7 +904,6 @@ function openConfigModal() {
 async function syncUserCloudData(user) {
   if (!user) return;
 
-  // Inicia assinatura em tempo real dos grifos e notas do usuário (PC <-> celular)
   if (unsubscribeHighlights) {
     unsubscribeHighlights();
     unsubscribeHighlights = null;
@@ -656,6 +919,25 @@ async function syncUserCloudData(user) {
     }
   );
 
+  if (unsubscribeNotebooks) {
+    unsubscribeNotebooks();
+    unsubscribeNotebooks = null;
+  }
+  unsubscribeNotebooks = subscribeUserNotebooks(
+    user.uid,
+    (items) => {
+      state.cloudNotebooks = items;
+      renderAllViews();
+    },
+    (err) => {
+      if (isPermissionDeniedError(err)) {
+        console.info('[main] Aguardando publicação das regras de notebooks no Firestore.');
+      } else {
+        console.warn('[main] Aviso no listener de cadernos:', err?.message || err);
+      }
+    }
+  );
+
   try {
     const [prefs, cloudProgress] = await Promise.all([
       loadUserPreferences(user.uid),
@@ -667,6 +949,9 @@ async function syncUserCloudData(user) {
         driveFolderId: prefs.driveFolderId,
         driveFolderName: prefs.driveFolderName || '',
       });
+      if (state.files.length === 0) {
+        state.files = loadCachedDriveCatalog(state.config.driveFolderId);
+      }
     } else if (!prefs?.driveFolderId && state.config.driveFolderId) {
       saveUserPreferences(user.uid, {
         driveFolderId: state.config.driveFolderId,
@@ -706,7 +991,12 @@ async function bootstrapFirebase() {
           unsubscribeHighlights();
           unsubscribeHighlights = null;
         }
+        if (unsubscribeNotebooks) {
+          unsubscribeNotebooks();
+          unsubscribeNotebooks = null;
+        }
         state.cloudHighlights = [];
+        state.cloudNotebooks = [];
       }
       renderAllViews();
       if (user) {
@@ -728,7 +1018,7 @@ const libraryView = createLibraryView(panels.library, {
   onOpenSetup: openConfigModal,
   onFirebaseLogin: handleFirebaseLogin,
   onConnectDrive: () => handleConnectOrReconnectDrive({ interactive: true }),
-  onRefreshDrive: refreshDriveFiles,
+  onRefreshDrive: () => refreshDriveFiles({ interactiveOnExpired: true }),
   onOpenDriveFile: (file) => openDrivePdf(file),
   onOpenLocalFile: openLocalPdf,
 });
@@ -743,7 +1033,7 @@ const readerView = createReaderView(panels.reader, {
   onOpenLocalFile: openLocalPdf,
   onQuickHighlight: async (draft) => {
     try {
-      await persistNewHighlight(draft, { color: draft.color, note: '' });
+      await persistNewHighlight(draft, { color: draft.color, note: '', entryType: 'highlight' });
     } catch (err) {
       showToast(err?.message || 'Erro ao salvar grifo.', 'error');
     }
@@ -755,6 +1045,23 @@ const readerView = createReaderView(panels.reader, {
 
 const notebookView = createNotebookView(panels.notebook, {
   onGoToLibrary: () => switchTab('library'),
+  onCreateNotebook: handleOpenCreateNotebookModal,
+  onEditNotebook: handleOpenEditNotebookModal,
+  onCreateManualNote: handleOpenCreateManualNoteModal,
+  onAssignHighlightToNotebook: async (hl, nextNotebookId) => {
+    try {
+      await persistUpdateHighlight(hl, { notebookId: nextNotebookId });
+    } catch (err) {
+      showToast(err?.message || 'Erro ao mover item para o caderno.', 'error');
+    }
+  },
+  onDeleteHighlight: async (hlId) => {
+    try {
+      await persistDeleteHighlight(hlId);
+    } catch (err) {
+      showToast(err?.message || 'Erro ao excluir item.', 'error');
+    }
+  },
   onEditHighlight: handleOpenEditHighlightModal,
   onJumpToHighlight: handleJumpToHighlight,
 });
@@ -790,6 +1097,14 @@ if (document.readyState === 'complete') {
 } else {
   window.addEventListener('load', tryInitGis);
 }
+
+// Carrega IDs de PDFs já salvos em cache offline no dispositivo
+listCachedPdfIds()
+  .then((ids) => {
+    state.cachedPdfIds = ids;
+    renderAllViews();
+  })
+  .catch(() => {});
 
 // Boot inicial
 renderAllViews();

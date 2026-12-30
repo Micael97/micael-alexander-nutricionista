@@ -26,7 +26,7 @@ rules_version = '2';
 //      - tags:       list   (optional, max 20 items, each string 1..60 chars) - Study tags
 //      - updatedAt:  timestamp (required)                                  - Last sync timestamp
 //
-// 3. Collection: users/{uid}/highlights/{highlightId}  (Stage 2)
+// 3. Collection: users/{uid}/highlights/{highlightId}  (Stage 2 + Stage 3)
 //    Document ID: highlight ID (1..128 chars)
 //    Fields (hasOnly):
 //      - fileId:        string    (required, 1..128 chars, immutable on update) - Parent PDF file ID
@@ -36,6 +36,17 @@ rules_version = '2';
 //      - contextAfter:  string    (optional, 0..500 chars)                      - Surrounding text after
 //      - color:         string    (required, enum: yellow|green|blue|pink|orange)
 //      - note:          string    (optional, 0..10000 chars)                    - Linked clinical note
+//      - notebookId:    string    (optional, 0..128 chars, "" = unassigned)     - Linked study notebook ID
+//      - entryType:     string    (optional, enum: highlight|manual)            - PDF highlight vs manual note
+//      - createdAt:     timestamp (required, immutable on update if present)    - Creation timestamp
+//      - updatedAt:     timestamp (required)                                    - Last edit timestamp
+//
+// 4. Collection: users/{uid}/notebooks/{notebookId}  (Stage 3)
+//    Document ID: notebook ID (1..128 chars)
+//    Fields (hasOnly):
+//      - name:          string    (required, 1..100 chars)                      - Notebook title
+//      - description:   string    (optional, 0..300 chars)                      - Notebook description
+//      - color:         string    (required, enum: yellow|green|blue|pink|orange)
 //      - createdAt:     timestamp (required, immutable on update if present)    - Creation timestamp
 //      - updatedAt:     timestamp (required)                                    - Last edit timestamp
 //
@@ -139,6 +150,11 @@ service cloud.firestore {
         color in ['yellow', 'green', 'blue', 'pink', 'orange'];
     }
 
+    function isValidOptionalEntryType(data) {
+      return !('entryType' in data) ||
+        (data.entryType is string && data.entryType in ['highlight', 'manual']);
+    }
+
     function isValidHighlight(data) {
       return hasOnlyAllowedFields(data, [
           'fileId',
@@ -148,6 +164,8 @@ service cloud.firestore {
           'contextAfter',
           'color',
           'note',
+          'notebookId',
+          'entryType',
           'createdAt',
           'updatedAt'
         ]) &&
@@ -166,6 +184,29 @@ service cloud.firestore {
         isValidOptionalString(data, 'contextAfter', 0, 500) &&
         isValidHighlightColor(data.color) &&
         isValidOptionalString(data, 'note', 0, 10000) &&
+        isValidOptionalString(data, 'notebookId', 0, 128) &&
+        isValidOptionalEntryType(data) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidNotebook(data) {
+      return hasOnlyAllowedFields(data, [
+          'name',
+          'description',
+          'color',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        hasRequiredFields(data, [
+          'name',
+          'color',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        isValidString(data.name, 1, 100) &&
+        isValidOptionalString(data, 'description', 0, 300) &&
+        isValidHighlightColor(data.color) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -198,7 +239,7 @@ service cloud.firestore {
         allow delete: if isOwner(uid);
       }
 
-      // 3. Highlights & linked notes (Stage 2)
+      // 3. Highlights & linked/manual notes (Stage 2 + Stage 3)
       match /highlights/{highlightId} {
         allow read: if isOwner(uid);
         allow create: if isOwner(uid) &&
@@ -209,6 +250,19 @@ service cloud.firestore {
           isValidHighlight(request.resource.data) &&
           (!('createdAt' in resource.data) || request.resource.data.createdAt == resource.data.createdAt) &&
           (!('fileId' in resource.data) || request.resource.data.fileId == resource.data.fileId);
+        allow delete: if isOwner(uid);
+      }
+
+      // 4. Custom study notebooks ("Cadernos", Stage 3)
+      match /notebooks/{notebookId} {
+        allow read: if isOwner(uid);
+        allow create: if isOwner(uid) &&
+          isValidString(notebookId, 1, 128) &&
+          isValidNotebook(request.resource.data);
+        allow update: if isOwner(uid) &&
+          isValidString(notebookId, 1, 128) &&
+          isValidNotebook(request.resource.data) &&
+          (!('createdAt' in resource.data) || request.resource.data.createdAt == resource.data.createdAt);
         allow delete: if isOwner(uid);
       }
     }

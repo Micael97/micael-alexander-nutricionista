@@ -152,8 +152,10 @@ export function initGoogleDriveAuth(clientId) {
 
 /**
  * Obtém token válido em memória ou abre o fluxo OAuth GIS quando `interactive: true`.
+ * Passar `hint` (e-mail Google logado no Firebase) + `prompt: ''` evita a tela de escolha de conta
+ * e torna a renovação quase instantânea quando o usuário já concedeu acesso anteriormente.
  */
-export async function getDriveAccessToken({ clientId, interactive = false, prompt = '' } = {}) {
+export async function getDriveAccessToken({ clientId, interactive = false, prompt = '', hint = '' } = {}) {
   if (hasValidAccessToken() && cachedAccessToken) {
     return cachedAccessToken;
   }
@@ -212,7 +214,14 @@ export async function getDriveAccessToken({ clientId, interactive = false, promp
     };
 
     try {
-      client.requestAccessToken(prompt ? { prompt } : {});
+      const reqConfig = {};
+      if (prompt !== undefined) {
+        reqConfig.prompt = prompt;
+      }
+      if (hint) {
+        reqConfig.hint = String(hint).trim();
+      }
+      client.requestAccessToken(reqConfig);
     } catch (err) {
       window.clearTimeout(timeoutId);
       pendingResolve = null;
@@ -228,8 +237,8 @@ export async function getDriveAccessToken({ clientId, interactive = false, promp
 /**
  * Wrapper seguro para chamadas REST do Google Drive com interceptação automática de HTTP 401.
  */
-export async function fetchDriveApi(url, init = {}, { clientId, interactive = false } = {}) {
-  const token = await getDriveAccessToken({ clientId, interactive });
+export async function fetchDriveApi(url, init = {}, { clientId, interactive = false, hint = '' } = {}) {
+  const token = await getDriveAccessToken({ clientId, interactive, hint });
   const headers = new Headers(init.headers || {});
   headers.set('Authorization', `Bearer ${token}`);
 

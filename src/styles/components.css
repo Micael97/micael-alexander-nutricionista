@@ -1857,3 +1857,128 @@ textarea.form-control--note {
   border-radius: 3px;
   padding: 0 2px;
 }
+
+/* ==========================================================================
+   Cadernos Personalizados, Ações Diretas nos Cards e Badge Offline da Biblioteca
+   ========================================================================== */
+
+.stage-tag--cached {
+  background: var(--success-soft);
+  color: var(--success);
+  border-color: hsl(152 38% 80%);
+}
+
+.notebook-top-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.notebook-shelf {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  overflow-x: auto;
+  padding: 2px 0 12px;
+  margin-bottom: 6px;
+  scrollbar-width: thin;
+  -webkit-overflow-scrolling: touch;
+}
+
+.notebook-shelf-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 36px;
+  padding: 0 13px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-surface);
+  color: var(--ink-body);
+  font-size: 0.82rem;
+  font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: background-color 0.15s, border-color 0.15s, color 0.15s;
+}
+
+.notebook-shelf-pill span:last-child {
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  padding: 1px 6px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-subtle);
+  color: var(--ink-muted);
+}
+
+.notebook-shelf-pill:hover {
+  border-color: var(--primary-border);
+  background: var(--bg-paper);
+}
+
+.notebook-shelf-pill.is-active {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: #ffffff;
+}
+
+.notebook-shelf-pill.is-active span:last-child {
+  background: rgba(255, 255, 255, 0.2);
+  color: #ffffff;
+}
+
+.active-notebook-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 10px 14px;
+  margin-bottom: 14px;
+  border-radius: var(--radius-sm);
+  background: var(--primary-soft);
+  border: 1px solid var(--primary-border);
+  font-size: 0.84rem;
+}
+
+.active-notebook-bar__info {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  color: var(--ink-strong);
+}
+
+.active-notebook-bar__desc {
+  color: var(--ink-muted);
+  font-weight: 400;
+}
+
+.notebook-card__assign-row {
+  display: flex;
+  align-items: center;
+}
+
+.notebook-assign-select {
+  width: 100%;
+  min-height: 34px;
+  padding: 4px 10px;
+  border-radius: var(--radius-xs);
+  border: 1px dashed var(--border-strong);
+  background: var(--bg-paper);
+  color: var(--ink-body);
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 0.15s, background-color 0.15s;
+}
+
+.notebook-assign-select:hover,
+.notebook-assign-select:focus {
+  outline: none;
+  border-style: solid;
+  border-color: var(--primary);
+  background: var(--bg-surface);
+}

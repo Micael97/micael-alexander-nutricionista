@@ -45,6 +45,7 @@ export function createLibraryView(container, callbacks) {
       loadingFiles,
       filesError,
       progressMap,
+      cachedPdfIds,
     } = state;
 
     const normalizedQuery = searchQuery.trim().toLowerCase();
@@ -65,16 +66,20 @@ export function createLibraryView(container, callbacks) {
 
     const driveStatusClass = driveConnected
       ? 'status-pill--ok'
-      : driveExpired
-        ? 'status-pill--warn'
-        : '';
+      : files.length > 0
+        ? 'status-pill--ok'
+        : driveExpired
+          ? 'status-pill--warn'
+          : '';
     const driveStatusLabel = driveConnected
-      ? `Drive conectado${folderName ? ` · ${folderName}` : ''}`
-      : driveExpired
-        ? 'Token do Drive expirado'
-        : driveConfigured
-          ? 'Drive desconectado'
-          : 'Drive não configurado';
+      ? `Drive ativo${folderName ? ` · ${folderName}` : ''}`
+      : files.length > 0
+        ? `Catálogo salvo${folderName ? ` · ${folderName}` : ''}`
+        : driveExpired
+          ? 'Token do Drive expirado'
+          : driveConfigured
+            ? 'Drive pronto para conectar'
+            : 'Drive não configurado';
 
     let bodyMarkup = '';
 
@@ -142,7 +147,7 @@ export function createLibraryView(container, callbacks) {
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
           </div>
           <h2>${driveExpired ? 'Sessão do Drive expirada' : 'Conecte seu Google Drive'}</h2>
-          <p>Autorize acesso somente leitura (<code>drive.readonly</code>) para listar e abrir os PDFs privados da sua pasta de estudos.</p>
+          <p>Autorize acesso somente leitura (<code>drive.readonly</code>) para carregar a lista de PDFs da sua pasta. Depois, o catálogo e os livros abertos ficam em cache local neste dispositivo.</p>
           <div class="state-surface__actions">
             <button type="button" class="gsi-material-button" id="btn-lib-connect-drive">
               ${GOOGLE_G_SVG}
@@ -195,6 +200,7 @@ export function createLibraryView(container, callbacks) {
           const lastPage = progress?.lastPage || 0;
           const totalPages = progress?.totalPages || 0;
           const pct = totalPages > 0 ? Math.min(100, Math.round((lastPage / totalPages) * 100)) : 0;
+          const isCachedOffline = Boolean(cachedPdfIds && cachedPdfIds.has(file.id));
 
           return `
             <article class="pdf-card">
@@ -226,7 +232,11 @@ export function createLibraryView(container, callbacks) {
               }
 
               <div class="pdf-card__footer">
-                <span class="stage-tag" title="Indexação em lotes no IndexedDB chega na Etapa 3">Indexação · Etapa 3</span>
+                ${
+                  isCachedOffline
+                    ? '<span class="stage-tag stage-tag--cached" title="Salvo em cache neste dispositivo — abre instantaneamente sem login do Drive">Salvo offline</span>'
+                    : '<span class="stage-tag" title="Indexação em lotes no IndexedDB chega na Etapa 3">Drive · Etapa 3</span>'
+                }
                 <button type="button" class="btn btn--primary btn--sm" data-open-file-id="${escapeHtml(file.id)}">
                   ${lastPage > 1 ? `Continuar (${lastPage})` : 'Ler PDF'}
                 </button>

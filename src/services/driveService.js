@@ -82,11 +82,11 @@ export async function listPdfsInFolder(folderId, authOptions = {}) {
 /**
  * Baixa o binário de um PDF do Google Drive como Uint8Array com progresso de download.
  */
-export async function downloadPdfBytes(fileId, { onProgress, clientId, interactive = false } = {}) {
+export async function downloadPdfBytes(fileId, { onProgress, clientId, interactive = false, hint = '' } = {}) {
   const safeId = assertSafeDriveId(fileId, 'ID do arquivo');
   const url = `${DRIVE_API_BASE}/files/${encodeURIComponent(safeId)}?alt=media&supportsAllDrives=true`;
 
-  const res = await fetchDriveApi(url, { method: 'GET' }, { clientId, interactive });
+  const res = await fetchDriveApi(url, { method: 'GET' }, { clientId, interactive, hint });
   const contentLengthHeader = res.headers.get('content-length');
   const totalBytes = contentLengthHeader ? Number(contentLengthHeader) : 0;
 

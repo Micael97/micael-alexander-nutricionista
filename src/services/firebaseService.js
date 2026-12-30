@@ -236,7 +236,7 @@ export function subscribeUserHighlights(uid, onUpdate, onError) {
 }
 
 /**
- * Cria um novo grifo + nota vinculada no Firestore seguindo exatamente firestore.rules.
+ * Cria um novo grifo ou nota manual no Firestore seguindo exatamente firestore.rules.
  */
 export async function createHighlight(uid, highlight) {
   if (!db || !uid) {
@@ -251,13 +251,14 @@ export async function createHighlight(uid, highlight) {
   const contextAfter = String(highlight.contextAfter || '').slice(0, 500);
   const color = normalizeColor(highlight.color);
   const note = String(highlight.note || '').trim().slice(0, 10000);
+  const notebookId = String(highlight.notebookId || '').trim().slice(0, 128);
+  const entryType = highlight.entryType === 'manual' ? 'manual' : 'highlight';
 
   if (!fileId || !selectedText) {
-    throw new Error('Selecione um trecho de texto válido antes de grifar.');
+    throw new Error('Informe o conteúdo antes de salvar.');
   }
 
-  const ref = doc(db, 'users', uid, 'highlights', id);
-  await setDoc(ref, {
+  const payload = {
     fileId,
     pageNumber,
     selectedText,
@@ -267,15 +268,25 @@ export async function createHighlight(uid, highlight) {
     note,
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
-  });
+  };
+
+  if (notebookId) {
+    payload.notebookId = notebookId;
+  }
+  if (entryType === 'manual') {
+    payload.entryType = 'manual';
+  }
+
+  const ref = doc(db, 'users', uid, 'highlights', id);
+  await setDoc(ref, payload);
 
   return id;
 }
 
 /**
- * Atualiza cor e/ou nota vinculada mantendo fileId e createdAt imutáveis.
+ * Atualiza cor, nota vinculada, texto principal (em notas manuais) e/ou caderno mantendo fileId e createdAt imutáveis.
  */
-export async function updateHighlight(uid, highlightId, { color, note }) {
+export async function updateHighlight(uid, highlightId, { color, note, notebookId, selectedText }) {
   if (!db || !uid || !highlightId) {
     throw new Error('Usuário ou grifo inválido para atualização.');
   }
@@ -291,16 +302,100 @@ export async function updateHighlight(uid, highlightId, { color, note }) {
   if (note !== undefined) {
     updates.note = String(note || '').trim().slice(0, 10000);
   }
+  if (notebookId !== undefined) {
+    updates.notebookId = String(notebookId || '').trim().slice(0, 128);
+  }
+  if (selectedText !== undefined && String(selectedText).trim().length > 0) {
+    updates.selectedText = String(selectedText).trim().slice(0, 5000);
+  }
 
   await updateDoc(ref, updates);
 }
 
 /**
- * Remove um grifo e sua nota vinculada do Firestore.
+ * Remove um grifo ou nota vinculada do Firestore.
  */
 export async function deleteHighlight(uid, highlightId) {
   if (!db || !uid || !highlightId) return;
   const ref = doc(db, 'users', uid, 'highlights', highlightId);
   await deleteDoc(ref);
 }
+
+// ============================================================================
+// Cadernos Personalizados (users/{uid}/notebooks/{notebookId})
+// ============================================================================
+
+export function generateNotebookId() {
+  const rand =
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID().replace(/-/g, '').slice(0, 14)
+      : Math.random().toString(36).slice(2, 10);
+  return `nb_${Date.now().toString(36)}_${rand}`;
+}
+
+export function subscribeUserNotebooks(uid, onUpdate, onError) {
+  if (!db || !uid) return () => {};
+  const colRef = collection(db, 'users', uid, 'notebooks');
+  const q = query(colRef, orderBy('updatedAt', 'desc'));
+
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const items = [];
+      snapshot.forEach((docSnap) => {
+        items.push({ id: docSnap.id, ...docSnap.data() });
+      });
+      onUpdate?.(items);
+    },
+    (err) => {
+      console.error('[firebaseService] Erro na assinatura de cadernos:', err);
+      onError?.(err);
+    }
+  );
+}
+
+export async function createNotebook(uid, { id, name, description = '', color = 'green' }) {
+  if (!db || !uid) {
+    throw new Error('Faça login para sincronizar cadernos no Firestore.');
+  }
+
+  const cleanName = String(name || '').trim().slice(0, 100);
+  if (!cleanName) {
+    throw new Error('Informe um nome para o caderno.');
+  }
+
+  const nbId = String(id || generateNotebookId()).slice(0, 128);
+  const ref = doc(db, 'users', uid, 'notebooks', nbId);
+  await setDoc(ref, {
+    name: cleanName,
+    description: String(description || '').trim().slice(0, 300),
+    color: normalizeColor(color),
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
+  return nbId;
+}
+
+export async function updateNotebook(uid, notebookId, { name, description, color }) {
+  if (!db || !uid || !notebookId) return;
+  const ref = doc(db, 'users', uid, 'notebooks', notebookId);
+  const updates = { updatedAt: serverTimestamp() };
+  if (name !== undefined && String(name).trim()) {
+    updates.name = String(name).trim().slice(0, 100);
+  }
+  if (description !== undefined) {
+    updates.description = String(description || '').trim().slice(0, 300);
+  }
+  if (color !== undefined) {
+    updates.color = normalizeColor(color);
+  }
+  await updateDoc(ref, updates);
+}
+
+export async function deleteNotebook(uid, notebookId) {
+  if (!db || !uid || !notebookId) return;
+  const ref = doc(db, 'users', uid, 'notebooks', notebookId);
+  await deleteDoc(ref);
+}
+
 
