@@ -2,9 +2,9 @@
  * Ponto de entrada principal (ES Module) — Micael Alexander Nutricionista
  * Orquestra:
  * - Navegação entre abas (Biblioteca, Leitor, Caderno)
- * - Autenticação Firebase (Google Sign-In) + sync de progresso e pasta no Firestore
+ * - Autenticação Firebase (Google Sign-In) + sync em tempo real de progresso, pasta e grifos/notas no Firestore
  * - Autenticação Google Drive (GIS em memória) + recuperação de expiração sem perder página
- * - Leitor PDF.js horizontal com lazy loading
+ * - Leitor híbrido PDF.js (Modo Original + Modo Refluxo horizontal) com menu contextual de grifos
  */
 
 import {
@@ -21,6 +21,11 @@ import {
   saveUserPreferences,
   loadAllDocumentProgress,
   saveDocumentProgress,
+  subscribeUserHighlights,
+  createHighlight,
+  updateHighlight,
+  deleteHighlight,
+  generateHighlightId,
 } from './services/firebaseService.js';
 import {
   initGoogleDriveAuth,
@@ -34,8 +39,10 @@ import { createLibraryView } from './ui/libraryView.js';
 import { createReaderView } from './ui/readerView.js';
 import { createNotebookView } from './ui/notebookView.js';
 import { openSetupModal } from './ui/setupModal.js';
+import { openHighlightModal } from './ui/highlightModal.js';
 
 const LOCAL_PROGRESS_KEY = 'man_local_progress_v1';
+const LOCAL_HIGHLIGHTS_KEY = 'man_local_highlights_v1';
 
 const state = {
   activeTab: 'library',
@@ -48,10 +55,13 @@ const state = {
   loadingFiles: false,
   filesError: '',
   progressMap: loadLocalProgressMap(),
+  cloudHighlights: [],
+  localHighlights: loadLocalHighlights(),
   pendingOpenAfterReconnect: null, // { file, targetPage }
 };
 
 let progressSaveTimer = null;
+let unsubscribeHighlights = null;
 
 // DOM references
 const headerAuthSlot = document.getElementById('header-auth-slot');
@@ -82,6 +92,53 @@ function saveLocalProgressMap(map) {
     window.localStorage.setItem(LOCAL_PROGRESS_KEY, JSON.stringify(map));
   } catch {
     // ignora erro de quota
+  }
+}
+
+function loadLocalHighlights() {
+  try {
+    const raw = window.localStorage.getItem(LOCAL_HIGHLIGHTS_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveLocalHighlights(items) {
+  try {
+    window.localStorage.setItem(LOCAL_HIGHLIGHTS_KEY, JSON.stringify(items));
+  } catch {
+    // ignora erro de quota
+  }
+}
+
+function getAllHighlights() {
+  const byId = new Map();
+  for (const hl of state.cloudHighlights) {
+    byId.set(hl.id, hl);
+  }
+  for (const hl of state.localHighlights) {
+    if (!byId.has(hl.id)) {
+      byId.set(hl.id, hl);
+    }
+  }
+  return Array.from(byId.values()).sort((a, b) => {
+    const msA = typeof a.updatedAt?.toMillis === 'function' ? a.updatedAt.toMillis() : (a.updatedAt?.seconds || 0) * 1000;
+    const msB = typeof b.updatedAt?.toMillis === 'function' ? b.updatedAt.toMillis() : (b.updatedAt?.seconds || 0) * 1000;
+    return msB - msA;
+  });
+}
+
+function getHighlightsForFile(fileId) {
+  if (!fileId) return [];
+  return getAllHighlights().filter((h) => h.fileId === fileId);
+}
+
+function syncHighlightsToReader() {
+  const activeFile = readerView.getState().file;
+  if (activeFile?.id) {
+    readerView.setHighlightsForCurrentFile(getHighlightsForFile(activeFile.id));
   }
 }
 
@@ -172,12 +229,14 @@ function renderAllViews() {
     loadingFiles: state.loadingFiles,
     filesError: state.filesError,
     progressMap: state.progressMap,
+    highlights: getAllHighlights(),
   };
 
   renderHeaderAuth();
   updateReconnectBanner();
   libraryView.render(viewState);
   notebookView.render(viewState);
+  syncHighlightsToReader();
 }
 
 function switchTab(tabName) {
@@ -212,8 +271,13 @@ async function handleFirebaseLogin() {
 
 async function handleSignOut() {
   try {
+    if (unsubscribeHighlights) {
+      unsubscribeHighlights();
+      unsubscribeHighlights = null;
+    }
     await signOutUser();
     state.files = [];
+    state.cloudHighlights = [];
     state.driveConnected = false;
     state.driveExpired = false;
     showToast('Você saiu da sua conta.', 'info');
@@ -243,7 +307,6 @@ async function handleConnectOrReconnectDrive({ interactive = true } = {}) {
     updateReconnectBanner();
     showToast('Google Drive conectado.', 'success');
 
-    // Se havia um PDF pendente de abertura antes da expiração, retoma na mesma página!
     if (state.pendingOpenAfterReconnect) {
       const pending = state.pendingOpenAfterReconnect;
       state.pendingOpenAfterReconnect = null;
@@ -312,6 +375,14 @@ async function openDrivePdf(file, explicitPage = null) {
   const savedProgress = state.progressMap[file.id];
   const targetPage = explicitPage || savedProgress?.lastPage || 1;
 
+  // Se o mesmo documento já estiver aberto no leitor, apenas salta para a página sem baixar de novo!
+  const currentReaderState = readerView.getState();
+  if (currentReaderState.file?.id === file.id && currentReaderState.totalPages > 0) {
+    switchTab('reader');
+    await readerView.jumpToPage(targetPage);
+    return;
+  }
+
   switchTab('reader');
   readerView.setPendingFile(file, targetPage);
   readerView.showLoading(`Baixando "${file.name}"`, 'Conectando ao Google Drive...', 10);
@@ -330,7 +401,7 @@ async function openDrivePdf(file, explicitPage = null) {
     });
 
     state.pendingOpenAfterReconnect = null;
-    await readerView.loadBytes(file, bytes, targetPage);
+    await readerView.loadBytes(file, bytes, targetPage, getHighlightsForFile(file.id));
   } catch (err) {
     if (err instanceof DriveAuthError && (err.code === 'AUTH_EXPIRED' || err.code === 'NOT_AUTHENTICATED')) {
       state.driveConnected = false;
@@ -369,8 +440,8 @@ async function openLocalPdf(fileObject) {
 
   try {
     const buffer = await fileObject.arrayBuffer();
-    await readerView.loadBytes(fileMeta, new Uint8Array(buffer), savedPage);
-    showToast(`Documento "${fileObject.name}" aberto em modo horizontal.`, 'success');
+    await readerView.loadBytes(fileMeta, new Uint8Array(buffer), savedPage, getHighlightsForFile(fileMeta.id));
+    showToast(`Documento "${fileObject.name}" aberto.`, 'success');
   } catch (err) {
     readerView.showError('Erro ao abrir PDF local', err?.message || 'Arquivo PDF inválido.');
   }
@@ -379,7 +450,6 @@ async function openLocalPdf(fileObject) {
 function handlePageChanged({ file, page, totalPages }) {
   if (!file?.id) return;
 
-  // Atualiza cache local imediatamente
   state.progressMap[file.id] = {
     ...(state.progressMap[file.id] || {}),
     fileId: file.id,
@@ -391,7 +461,6 @@ function handlePageChanged({ file, page, totalPages }) {
   saveLocalProgressMap(state.progressMap);
   updateReconnectBanner();
 
-  // Persiste no Firestore (apenas para PDFs do Drive e usuário logado) com debounce
   if (state.user && file.source === 'drive') {
     window.clearTimeout(progressSaveTimer);
     progressSaveTimer = window.setTimeout(() => {
@@ -405,6 +474,138 @@ function handlePageChanged({ file, page, totalPages }) {
       });
     }, 800);
   }
+}
+
+// ============================================================================
+// Etapa 2: Persistência de Grifos e Notas (Firestore + fallback local para PDF local)
+// ============================================================================
+
+async function persistNewHighlight(draft, { color, note = '' }) {
+  const isLocalFile = String(draft.fileId || '').startsWith('local_');
+  const nowSec = Math.floor(Date.now() / 1000);
+  const id = generateHighlightId();
+
+  if (state.user && !isLocalFile) {
+    await createHighlight(state.user.uid, {
+      id,
+      fileId: draft.fileId,
+      pageNumber: draft.pageNumber,
+      selectedText: draft.selectedText,
+      contextBefore: draft.contextBefore || '',
+      contextAfter: draft.contextAfter || '',
+      color,
+      note,
+    });
+    showToast(note?.trim() ? 'Grifo e nota salvos no Firestore.' : 'Grifo sincronizado no Firestore.', 'success');
+    return;
+  }
+
+  // Fallback local (PDF local de teste ou modo sem login Firebase)
+  const localItem = {
+    id,
+    fileId: draft.fileId,
+    pageNumber: draft.pageNumber,
+    selectedText: draft.selectedText,
+    contextBefore: draft.contextBefore || '',
+    contextAfter: draft.contextAfter || '',
+    color: color || 'yellow',
+    note: String(note || '').trim(),
+    createdAt: { seconds: nowSec },
+    updatedAt: { seconds: nowSec },
+  };
+  state.localHighlights = [localItem, ...state.localHighlights];
+  saveLocalHighlights(state.localHighlights);
+  renderAllViews();
+  showToast(
+    isLocalFile
+      ? 'Grifo salvo localmente (PDF local).'
+      : 'Grifo salvo localmente. Faça login para sincronizar na nuvem.',
+    'success'
+  );
+}
+
+async function persistUpdateHighlight(highlight, { color, note }) {
+  const isLocal = state.localHighlights.some((h) => h.id === highlight.id);
+
+  if (state.user && !isLocal) {
+    await updateHighlight(state.user.uid, highlight.id, { color, note });
+    showToast('Alterações sincronizadas no Firestore.', 'success');
+    return;
+  }
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  state.localHighlights = state.localHighlights.map((h) =>
+    h.id === highlight.id
+      ? { ...h, color, note: String(note || '').trim(), updatedAt: { seconds: nowSec } }
+      : h
+  );
+  saveLocalHighlights(state.localHighlights);
+  renderAllViews();
+  showToast('Grifo atualizado.', 'success');
+}
+
+async function persistDeleteHighlight(highlightId) {
+  const isLocal = state.localHighlights.some((h) => h.id === highlightId);
+
+  if (state.user && !isLocal) {
+    await deleteHighlight(state.user.uid, highlightId);
+    showToast('Grifo removido do Firestore.', 'info');
+    return;
+  }
+
+  state.localHighlights = state.localHighlights.filter((h) => h.id !== highlightId);
+  saveLocalHighlights(state.localHighlights);
+  renderAllViews();
+  showToast('Grifo excluído.', 'info');
+}
+
+function handleOpenCreateHighlightModal(draft) {
+  openHighlightModal(modalRoot, {
+    mode: 'create',
+    draft,
+    onSave: async ({ color, note }) => {
+      await persistNewHighlight(draft, { color, note });
+    },
+  });
+}
+
+function handleOpenEditHighlightModal(highlight, fileMeta) {
+  openHighlightModal(modalRoot, {
+    mode: 'edit',
+    highlight,
+    draft: { fileName: fileMeta?.name || '' },
+    onSave: async ({ color, note }) => {
+      await persistUpdateHighlight(highlight, { color, note });
+    },
+    onDelete: async (hlId) => {
+      await persistDeleteHighlight(hlId);
+    },
+  });
+}
+
+async function handleJumpToHighlight(highlight, resolvedFileName) {
+  const currentReader = readerView.getState();
+
+  // Se o mesmo documento já está carregado no leitor, vai direto à página!
+  if (currentReader.file?.id === highlight.fileId && currentReader.totalPages > 0) {
+    switchTab('reader');
+    await readerView.jumpToPage(highlight.pageNumber);
+    return;
+  }
+
+  if (String(highlight.fileId || '').startsWith('local_')) {
+    showToast('Abra novamente esse PDF local pelo botão "PDF local" para voltar à página.', 'info');
+    switchTab('reader');
+    return;
+  }
+
+  const matchedDriveFile = state.files.find((f) => f.id === highlight.fileId) || {
+    id: highlight.fileId,
+    name: resolvedFileName || 'Documento.pdf',
+    source: 'drive',
+  };
+
+  await openDrivePdf(matchedDriveFile, highlight.pageNumber);
 }
 
 function openConfigModal() {
@@ -438,6 +639,23 @@ function openConfigModal() {
 
 async function syncUserCloudData(user) {
   if (!user) return;
+
+  // Inicia assinatura em tempo real dos grifos e notas do usuário (PC <-> celular)
+  if (unsubscribeHighlights) {
+    unsubscribeHighlights();
+    unsubscribeHighlights = null;
+  }
+  unsubscribeHighlights = subscribeUserHighlights(
+    user.uid,
+    (items) => {
+      state.cloudHighlights = items;
+      renderAllViews();
+    },
+    (err) => {
+      console.warn('[main] Aviso no listener de grifos:', err?.message || err);
+    }
+  );
+
   try {
     const [prefs, cloudProgress] = await Promise.all([
       loadUserPreferences(user.uid),
@@ -450,7 +668,6 @@ async function syncUserCloudData(user) {
         driveFolderName: prefs.driveFolderName || '',
       });
     } else if (!prefs?.driveFolderId && state.config.driveFolderId) {
-      // Garante que a pasta salva anteriormente no PC suba para o Firestore para o celular receber
       saveUserPreferences(user.uid, {
         driveFolderId: state.config.driveFolderId,
         driveFolderName: state.config.driveFolderName || '',
@@ -484,6 +701,13 @@ async function bootstrapFirebase() {
     const res = await initFirebaseService(state.config.firebaseConfig, async (user) => {
       state.user = user;
       state.firebaseReady = true;
+      if (!user) {
+        if (unsubscribeHighlights) {
+          unsubscribeHighlights();
+          unsubscribeHighlights = null;
+        }
+        state.cloudHighlights = [];
+      }
       renderAllViews();
       if (user) {
         await syncUserCloudData(user);
@@ -517,16 +741,22 @@ const readerView = createReaderView(panels.reader, {
   onPageChanged: handlePageChanged,
   onReconnectDrive: () => handleConnectOrReconnectDrive({ interactive: true }),
   onOpenLocalFile: openLocalPdf,
+  onQuickHighlight: async (draft) => {
+    try {
+      await persistNewHighlight(draft, { color: draft.color, note: '' });
+    } catch (err) {
+      showToast(err?.message || 'Erro ao salvar grifo.', 'error');
+    }
+  },
+  onOpenHighlightNoteModal: handleOpenCreateHighlightModal,
+  onEditHighlight: handleOpenEditHighlightModal,
   onToast: showToast,
 });
 
 const notebookView = createNotebookView(panels.notebook, {
   onGoToLibrary: () => switchTab('library'),
-  onOpenDriveFile: (file) => openDrivePdf(file),
-  onResumeMissingFile: () => {
-    switchTab('library');
-    showToast('Conecte o Google Drive na Biblioteca para abrir este documento.', 'info');
-  },
+  onEditHighlight: handleOpenEditHighlightModal,
+  onJumpToHighlight: handleJumpToHighlight,
 });
 
 // Wire Global Listeners
@@ -550,7 +780,6 @@ onDriveAuthChange(({ connected, expired }) => {
   renderAllViews();
 });
 
-// Inicializa GIS assim que o script externo estiver disponível
 const tryInitGis = () => {
   if (isGoogleDriveConfigured(state.config)) {
     initGoogleDriveAuth(state.config.googleClientId);

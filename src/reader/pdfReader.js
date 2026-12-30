@@ -1,9 +1,12 @@
 /**
- * Motor de renderização PDF.js com Lazy Loading (página atual + adjacentes)
- * e liberação ativa de memória para suportar livros longos de Nutrição no celular.
+ * Motor de renderização PDF.js com Lazy Loading (página atual + adjacentes),
+ * camada de texto selecionável alinhada ao canvas, destaque visual de grifos
+ * e extração de texto sob demanda para o Modo Refluxo.
  *
  * Usa PDF.js v4 via ES Modules CDN (100% compatível com GitHub Pages sem bundler).
  */
+
+import { findHighlightSpan } from './reflowExtractor.js';
 
 const PDFJS_VERSION = '4.10.38';
 const PDFJS_MODULE_URL = `https://cdn.jsdelivr.net/npm/pdfjs-dist@${PDFJS_VERSION}/build/pdf.min.mjs`;
@@ -27,26 +30,39 @@ export class LazyPdfReader {
   /**
    * @param {{
    *   canvas: HTMLCanvasElement,
+   *   textLayerEl?: HTMLElement | null,
    *   stageEl: HTMLElement,
    *   onPageChange?: (info: { page: number, totalPages: number }) => void,
+   *   onPageRendered?: (info: { page: number, totalPages: number }) => void,
    *   onRenderState?: (state: { rendering: boolean, error?: string }) => void,
    * }} options
    */
-  constructor({ canvas, stageEl, onPageChange, onRenderState }) {
+  constructor({ canvas, textLayerEl = null, stageEl, onPageChange, onPageRendered, onRenderState }) {
     this.canvas = canvas;
     this.ctx = canvas.getContext('2d', { alpha: false });
+    this.textLayerEl = textLayerEl;
     this.stageEl = stageEl;
     this.onPageChange = onPageChange;
+    this.onPageRendered = onPageRendered;
     this.onRenderState = onRenderState;
 
     this.pdfDoc = null;
+    this.pdfjsLib = null;
     this.totalPages = 0;
     this.currentPage = 1;
     this.fitMode = 'page'; // 'page' | 'width'
     this.zoomFactor = 1;
 
-    /** @type {Map<number, { canvas: HTMLCanvasElement, cssWidth: number, cssHeight: number, key: string }>} */
+    /** @type {Map<number, { canvas: HTMLCanvasElement, cssWidth: number, cssHeight: number, cssViewport: any, key: string }>} */
     this.pageCache = new Map();
+    /** @type {Map<number, any>} */
+    this.textCache = new Map();
+    this.currentHighlights = [];
+    this.renderedTextSpans = [];
+
+    this.measureCanvas = document.createElement('canvas');
+    this.measureCtx = this.measureCanvas.getContext('2d');
+
     this.activeRenderTask = null;
     this.renderSerial = 0;
     this.prefetchTimer = null;
@@ -59,8 +75,8 @@ export class LazyPdfReader {
   async loadDocument(uint8Data, initialPage = 1) {
     await this.destroyDocument();
 
-    const pdfjsLib = await getPdfJs();
-    const loadingTask = pdfjsLib.getDocument({
+    this.pdfjsLib = await getPdfJs();
+    const loadingTask = this.pdfjsLib.getDocument({
       data: uint8Data,
       cMapUrl: `https://cdn.jsdelivr.net/npm/pdfjs-dist@${PDFJS_VERSION}/cmaps/`,
       cMapPacked: true,
@@ -79,6 +95,23 @@ export class LazyPdfReader {
 
   hasDocument() {
     return Boolean(this.pdfDoc);
+  }
+
+  /**
+   * Retorna o TextContent de uma página sob demanda (com cache limitado às páginas adjacentes).
+   */
+  async getPageTextContent(pageNumber = this.currentPage) {
+    if (!this.pdfDoc) return { items: [] };
+    const safePage = Math.min(Math.max(1, Math.floor(Number(pageNumber) || 1)), this.totalPages);
+    if (this.textCache.has(safePage)) {
+      return this.textCache.get(safePage);
+    }
+
+    const page = await this.pdfDoc.getPage(safePage);
+    const textContent = await page.getTextContent({ includeMarkedContent: false });
+    this.textCache.set(safePage, textContent);
+    this.evictDistantText(this.currentPage);
+    return textContent;
   }
 
   getLayoutKey() {
@@ -120,7 +153,11 @@ export class LazyPdfReader {
 
     if (cached && cached.key === layoutKey) {
       this.paintFromOffscreen(cached);
+      await this.renderTextLayerForEntry(clamped, cached, serial);
+      if (serial !== this.renderSerial) return;
       this.evictDistantPages(clamped);
+      this.evictDistantText(clamped);
+      this.onPageRendered?.({ page: clamped, totalPages: this.totalPages });
       this.scheduleAdjacentPrefetch(clamped, layoutKey, serial);
       return;
     }
@@ -137,10 +174,14 @@ export class LazyPdfReader {
       if (rendered) {
         this.pageCache.set(clamped, rendered);
         this.paintFromOffscreen(rendered);
+        await this.renderTextLayerForEntry(clamped, rendered, serial);
       }
 
+      if (serial !== this.renderSerial) return;
       this.onRenderState?.({ rendering: false });
       this.evictDistantPages(clamped);
+      this.evictDistantText(clamped);
+      this.onPageRendered?.({ page: clamped, totalPages: this.totalPages });
       this.scheduleAdjacentPrefetch(clamped, layoutKey, serial);
     } catch (err) {
       if (err?.name === 'RenderingCancelledException') return;
@@ -203,6 +244,168 @@ export class LazyPdfReader {
     this.ctx.restore();
   }
 
+  /**
+   * Renderiza a camada de texto transparente selecionável alinhada ao canvas da página atual.
+   */
+  async renderTextLayerForEntry(pageNumber, entry, serial) {
+    if (!this.textLayerEl || !this.pdfjsLib) return;
+
+    this.textLayerEl.innerHTML = '';
+    this.textLayerEl.style.width = `${entry.cssWidth}px`;
+    this.textLayerEl.style.height = `${entry.cssHeight}px`;
+    this.renderedTextSpans = [];
+
+    let textContent;
+    try {
+      textContent = await this.getPageTextContent(pageNumber);
+    } catch (err) {
+      console.warn('[LazyPdfReader] TextLayer indisponível nesta página:', err?.message || err);
+      return;
+    }
+
+    if (serial !== this.renderSerial) return;
+
+    const Util = this.pdfjsLib.Util;
+    const viewport = entry.cssViewport;
+    const styles = textContent.styles || {};
+    const frag = document.createDocumentFragment();
+    const spanRecords = [];
+
+    for (const item of textContent.items || []) {
+      if (!item || typeof item.str !== 'string' || item.str.length === 0) continue;
+
+      const tx = Util.transform(viewport.transform, item.transform);
+      const angle = Math.atan2(tx[1], tx[0]);
+      const fontHeight = Math.hypot(tx[2], tx[3]);
+      if (fontHeight < 2) continue;
+
+      const styleInfo = styles[item.fontName];
+      const fontFamily = styleInfo?.fontFamily || 'sans-serif';
+
+      const span = document.createElement('span');
+      span.className = 'pdf-text-span';
+      span.textContent = item.str;
+
+      const top = tx[5] - fontHeight * 0.88;
+      const left = tx[4];
+
+      span.style.left = `${left}px`;
+      span.style.top = `${top}px`;
+      span.style.fontSize = `${fontHeight}px`;
+      span.style.fontFamily = fontFamily;
+
+      // Calibra largura horizontal para que a seleção acompanhe os glifos reais do PDF
+      const transforms = [];
+      if (Math.abs(angle) > 0.001) {
+        transforms.push(`rotate(${angle}rad)`);
+      }
+
+      const targetWidth = (item.width || 0) * viewport.scale;
+      if (targetWidth > 0 && this.measureCtx) {
+        this.measureCtx.font = `${fontHeight}px ${fontFamily}`;
+        const measured = this.measureCtx.measureText(item.str).width;
+        if (measured > 0) {
+          const scaleX = Math.max(0.4, Math.min(2.6, targetWidth / measured));
+          transforms.push(`scaleX(${scaleX.toFixed(4)})`);
+        }
+      }
+
+      if (transforms.length > 0) {
+        span.style.transform = transforms.join(' ');
+      }
+
+      frag.appendChild(span);
+      spanRecords.push({ span, rawText: item.str });
+    }
+
+    this.textLayerEl.appendChild(frag);
+    this.renderedTextSpans = spanRecords;
+    this.applyHighlightsToTextLayer(this.currentHighlights);
+  }
+
+  /**
+   * Pinta os grifos salvos da página atual diretamente sobre os trechos na camada de texto do PDF.
+   */
+  applyHighlightsToTextLayer(pageHighlights = []) {
+    this.currentHighlights = Array.isArray(pageHighlights) ? pageHighlights : [];
+    if (!this.textLayerEl || this.renderedTextSpans.length === 0) return;
+
+    // Restaura texto puro antes de reaplicar marcas
+    for (const rec of this.renderedTextSpans) {
+      if (rec.span.firstChild?.nodeType !== Node.TEXT_NODE || rec.span.childNodes.length > 1) {
+        rec.span.textContent = rec.rawText;
+      }
+    }
+
+    if (this.currentHighlights.length === 0) return;
+
+    // Constrói índice contínuo de caracteres mapeando cada span
+    let joined = '';
+    const segments = [];
+    for (let i = 0; i < this.renderedTextSpans.length; i++) {
+      const rec = this.renderedTextSpans[i];
+      if (i > 0 && joined.length > 0 && !joined.endsWith(' ') && !rec.rawText.startsWith(' ')) {
+        joined += ' ';
+      }
+      const start = joined.length;
+      joined += rec.rawText;
+      const end = joined.length;
+      segments.push({ rec, start, end });
+    }
+
+    // Mapeia marcas por span
+    /** @type {Map<HTMLElement, Array<{ localStart: number, localEnd: number, hl: any }>>} */
+    const spanMarks = new Map();
+
+    for (const hl of this.currentHighlights) {
+      const found = findHighlightSpan(joined, hl);
+      if (!found) continue;
+
+      for (const seg of segments) {
+        if (seg.end <= found.start || seg.start >= found.end) continue;
+        const localStart = Math.max(0, found.start - seg.start);
+        const localEnd = Math.min(seg.rec.rawText.length, found.end - seg.start);
+        if (localEnd <= localStart) continue;
+
+        if (!spanMarks.has(seg.rec.span)) {
+          spanMarks.set(seg.rec.span, []);
+        }
+        spanMarks.get(seg.rec.span).push({ localStart, localEnd, hl });
+      }
+    }
+
+    // Aplica <mark> em cada span afetado
+    for (const [span, marks] of spanMarks.entries()) {
+      const raw = span.textContent || '';
+      marks.sort((a, b) => a.localStart - b.localStart);
+
+      const frag = document.createDocumentFragment();
+      let cursor = 0;
+      for (const m of marks) {
+        if (m.localStart < cursor) continue;
+        if (m.localStart > cursor) {
+          frag.appendChild(document.createTextNode(raw.slice(cursor, m.localStart)));
+        }
+        const markEl = document.createElement('mark');
+        const color = m.hl.color || 'yellow';
+        const hasNote = Boolean(m.hl.note && m.hl.note.trim());
+        markEl.className = `pdf-hl-mark pdf-hl-mark--${color}${hasNote ? ' pdf-hl-mark--has-note' : ''}`;
+        markEl.dataset.highlightId = m.hl.id;
+        markEl.title = hasNote ? 'Clique para ver/editar nota vinculada' : 'Clique para editar grifo';
+        markEl.textContent = raw.slice(m.localStart, m.localEnd);
+        frag.appendChild(markEl);
+        cursor = m.localEnd;
+      }
+
+      if (cursor < raw.length) {
+        frag.appendChild(document.createTextNode(raw.slice(cursor)));
+      }
+
+      span.textContent = '';
+      span.appendChild(frag);
+    }
+  }
+
   async renderPageToOffscreen(pageNumber, layoutKey, isPrimary = false) {
     if (!this.pdfDoc) return null;
 
@@ -253,6 +456,7 @@ export class LazyPdfReader {
       canvas: offscreen,
       cssWidth: Math.round(cssViewport.width),
       cssHeight: Math.round(cssViewport.height),
+      cssViewport,
       key: layoutKey,
     };
   }
@@ -284,7 +488,6 @@ export class LazyPdfReader {
             this.releaseOffscreen(entry?.canvas);
             return;
           }
-          // Mantém apenas páginas no raio [currentPage - 1, currentPage + 1]
           if (Math.abs(pageNum - this.currentPage) <= 1) {
             const old = this.pageCache.get(pageNum);
             if (old) this.releaseOffscreen(old.canvas);
@@ -309,6 +512,14 @@ export class LazyPdfReader {
       if (Math.abs(pageNum - centerPage) > 1) {
         this.releaseOffscreen(entry.canvas);
         this.pageCache.delete(pageNum);
+      }
+    }
+  }
+
+  evictDistantText(centerPage) {
+    for (const pageNum of this.textCache.keys()) {
+      if (Math.abs(pageNum - centerPage) > 1) {
+        this.textCache.delete(pageNum);
       }
     }
   }
@@ -353,6 +564,11 @@ export class LazyPdfReader {
     this.renderSerial += 1;
     this.cancelActiveTasks();
     this.clearCache();
+    this.textCache.clear();
+    this.renderedTextSpans = [];
+    if (this.textLayerEl) {
+      this.textLayerEl.innerHTML = '';
+    }
 
     if (this.pdfDoc) {
       try {

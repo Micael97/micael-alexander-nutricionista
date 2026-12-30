@@ -23,8 +23,13 @@ import {
   doc,
   getDoc,
   setDoc,
+  updateDoc,
+  deleteDoc,
   collection,
   getDocs,
+  query,
+  orderBy,
+  onSnapshot,
   serverTimestamp,
 } from 'https://www.gstatic.com/firebasejs/11.6.0/firebase-firestore.js';
 
@@ -175,3 +180,127 @@ export async function saveDocumentProgress(uid, { fileId, fileName, lastPage, to
 
   await setDoc(ref, payload, { merge: true });
 }
+
+// ============================================================================
+// Etapa 2: Grifos e Notas Vinculadas (users/{uid}/highlights/{highlightId})
+// ============================================================================
+
+export const HIGHLIGHT_COLORS = [
+  { id: 'yellow', label: 'Amarelo', meaning: 'Conceito-chave' },
+  { id: 'green', label: 'Verde', meaning: 'Conduta / Clínica' },
+  { id: 'blue', label: 'Azul', meaning: 'Referência / Estudo' },
+  { id: 'pink', label: 'Rosa', meaning: 'Atenção / Alerta' },
+  { id: 'orange', label: 'Laranja', meaning: 'Revisar depois' },
+];
+
+const VALID_COLOR_IDS = new Set(HIGHLIGHT_COLORS.map((c) => c.id));
+
+function normalizeColor(color) {
+  return VALID_COLOR_IDS.has(color) ? color : 'yellow';
+}
+
+export function generateHighlightId() {
+  const rand =
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID().replace(/-/g, '').slice(0, 16)
+      : Math.random().toString(36).slice(2, 12);
+  return `hl_${Date.now().toString(36)}_${rand}`;
+}
+
+/**
+ * Inscreve em tempo real todos os grifos e notas do usuário (sync instantâneo PC <-> celular).
+ */
+export function subscribeUserHighlights(uid, onUpdate, onError) {
+  if (!db || !uid) return () => {};
+  const colRef = collection(db, 'users', uid, 'highlights');
+  const q = query(colRef, orderBy('updatedAt', 'desc'));
+
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const items = [];
+      snapshot.forEach((docSnap) => {
+        const data = docSnap.data();
+        items.push({
+          id: docSnap.id,
+          ...data,
+        });
+      });
+      onUpdate?.(items);
+    },
+    (err) => {
+      console.error('[firebaseService] Erro na assinatura de grifos:', err);
+      onError?.(err);
+    }
+  );
+}
+
+/**
+ * Cria um novo grifo + nota vinculada no Firestore seguindo exatamente firestore.rules.
+ */
+export async function createHighlight(uid, highlight) {
+  if (!db || !uid) {
+    throw new Error('Faça login com sua conta Google para sincronizar grifos na nuvem.');
+  }
+
+  const id = String(highlight.id || generateHighlightId()).slice(0, 128);
+  const fileId = String(highlight.fileId || '').trim().slice(0, 128);
+  const pageNumber = Math.min(50000, Math.max(1, Math.floor(Number(highlight.pageNumber) || 1)));
+  const selectedText = String(highlight.selectedText || '').trim().slice(0, 5000);
+  const contextBefore = String(highlight.contextBefore || '').slice(0, 500);
+  const contextAfter = String(highlight.contextAfter || '').slice(0, 500);
+  const color = normalizeColor(highlight.color);
+  const note = String(highlight.note || '').trim().slice(0, 10000);
+
+  if (!fileId || !selectedText) {
+    throw new Error('Selecione um trecho de texto válido antes de grifar.');
+  }
+
+  const ref = doc(db, 'users', uid, 'highlights', id);
+  await setDoc(ref, {
+    fileId,
+    pageNumber,
+    selectedText,
+    contextBefore,
+    contextAfter,
+    color,
+    note,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
+
+  return id;
+}
+
+/**
+ * Atualiza cor e/ou nota vinculada mantendo fileId e createdAt imutáveis.
+ */
+export async function updateHighlight(uid, highlightId, { color, note }) {
+  if (!db || !uid || !highlightId) {
+    throw new Error('Usuário ou grifo inválido para atualização.');
+  }
+
+  const ref = doc(db, 'users', uid, 'highlights', highlightId);
+  const updates = {
+    updatedAt: serverTimestamp(),
+  };
+
+  if (color !== undefined) {
+    updates.color = normalizeColor(color);
+  }
+  if (note !== undefined) {
+    updates.note = String(note || '').trim().slice(0, 10000);
+  }
+
+  await updateDoc(ref, updates);
+}
+
+/**
+ * Remove um grifo e sua nota vinculada do Firestore.
+ */
+export async function deleteHighlight(uid, highlightId) {
+  if (!db || !uid || !highlightId) return;
+  const ref = doc(db, 'users', uid, 'highlights', highlightId);
+  await deleteDoc(ref);
+}
+
