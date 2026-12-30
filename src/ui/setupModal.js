@@ -32,10 +32,17 @@ function parseFirebaseConfigInput(rawText) {
     };
   }
 
-  // Extrai o bloco entre { ... } caso o usuário cole o snippet inteiro do Firebase Console
-  const start = trimmed.indexOf('{');
-  const end = trimmed.lastIndexOf('}');
-  const candidate = start !== -1 && end > start ? trimmed.slice(start, end + 1) : trimmed;
+  // Se o usuário clicou no botão copiar do bloco inteiro do Firebase Console (com `import { initializeApp }`),
+  // extrai especificamente o objeto atribuído a `firebaseConfig = { ... }` antes de tentar o fallback geral.
+  const configAssignMatch = trimmed.match(/firebaseConfig\s*=\s*(\{[\s\S]*?\})/);
+  let candidate = '';
+  if (configAssignMatch) {
+    candidate = configAssignMatch[1];
+  } else {
+    const start = trimmed.indexOf('{');
+    const end = trimmed.lastIndexOf('}');
+    candidate = start !== -1 && end > start ? trimmed.slice(start, end + 1) : trimmed;
+  }
 
   try {
     return JSON.parse(candidate);
