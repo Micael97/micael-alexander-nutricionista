@@ -98,6 +98,39 @@ export class LazyPdfReader {
   }
 
   /**
+   * Gera miniatura leve (JPEG ~15KB) da Página 1 (capa) para exibir na Biblioteca.
+   */
+  async captureCoverDataUrl(maxWidth = 220) {
+    if (!this.pdfDoc) return '';
+    try {
+      const page = await this.pdfDoc.getPage(1);
+      const baseViewport = page.getViewport({ scale: 1 });
+      const scale = Math.min(1.2, maxWidth / Math.max(1, baseViewport.width));
+      const viewport = page.getViewport({ scale });
+
+      const coverCanvas = document.createElement('canvas');
+      coverCanvas.width = Math.max(1, Math.floor(viewport.width));
+      coverCanvas.height = Math.max(1, Math.floor(viewport.height));
+      const ctx = coverCanvas.getContext('2d', { alpha: false });
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, coverCanvas.width, coverCanvas.height);
+
+      await page.render({ canvasContext: ctx, viewport, intent: 'display' }).promise;
+      const dataUrl = coverCanvas.toDataURL('image/jpeg', 0.78);
+      coverCanvas.width = 0;
+      coverCanvas.height = 0;
+      try {
+        page.cleanup();
+      } catch {
+        // ignora
+      }
+      return dataUrl;
+    } catch {
+      return '';
+    }
+  }
+
+  /**
    * Retorna o TextContent de uma página sob demanda (com cache limitado às páginas adjacentes).
    */
   async getPageTextContent(pageNumber = this.currentPage) {
@@ -270,6 +303,7 @@ export class LazyPdfReader {
     const styles = textContent.styles || {};
     const frag = document.createDocumentFragment();
     const spanRecords = [];
+    let prevGeom = null;
 
     for (const item of textContent.items || []) {
       if (!item || typeof item.str !== 'string' || item.str.length === 0) continue;
@@ -282,12 +316,35 @@ export class LazyPdfReader {
       const styleInfo = styles[item.fontName];
       const fontFamily = styleInfo?.fontFamily || 'sans-serif';
 
+      const top = tx[5] - fontHeight * 0.88;
+      const left = tx[4];
+      const targetWidth = (item.width || 0) * viewport.scale;
+
+      // Insere separador de espaço real entre spans separados por quebra de linha ou espaçamento horizontal
+      // para evitar palavras coladas ("alimentaradquiridos", "umaforte", etc.) na seleção de texto.
+      if (prevGeom) {
+        const lineChanged = Math.abs(top - prevGeom.top) > Math.max(3, fontHeight * 0.42);
+        const horizontalGap = left - prevGeom.right;
+        const hasWordGap = horizontalGap > fontHeight * 0.12;
+        const prevEndsWithSpace = /\s$/.test(prevGeom.str);
+        const curStartsWithSpace = /^\s/.test(item.str);
+        const prevEndsWithHyphen = /[a-zA-Záàâãéêíóôõúç]-$/.test(prevGeom.str);
+
+        if (!prevEndsWithSpace && !curStartsWithSpace && (lineChanged || hasWordGap || prevGeom.hasEOL)) {
+          if (!(lineChanged && prevEndsWithHyphen)) {
+            frag.appendChild(document.createTextNode(' '));
+          }
+        }
+      }
+
       const span = document.createElement('span');
       span.className = 'pdf-text-span';
       span.textContent = item.str;
-
-      const top = tx[5] - fontHeight * 0.88;
-      const left = tx[4];
+      span.dataset.top = top.toFixed(1);
+      span.dataset.left = left.toFixed(1);
+      span.dataset.right = (left + targetWidth).toFixed(1);
+      span.dataset.fh = fontHeight.toFixed(1);
+      if (item.hasEOL) span.dataset.eol = '1';
 
       span.style.left = `${left}px`;
       span.style.top = `${top}px`;
@@ -300,7 +357,6 @@ export class LazyPdfReader {
         transforms.push(`rotate(${angle}rad)`);
       }
 
-      const targetWidth = (item.width || 0) * viewport.scale;
       if (targetWidth > 0 && this.measureCtx) {
         this.measureCtx.font = `${fontHeight}px ${fontFamily}`;
         const measured = this.measureCtx.measureText(item.str).width;
@@ -316,6 +372,13 @@ export class LazyPdfReader {
 
       frag.appendChild(span);
       spanRecords.push({ span, rawText: item.str });
+      prevGeom = {
+        top,
+        left,
+        right: left + targetWidth,
+        str: item.str,
+        hasEOL: Boolean(item.hasEOL),
+      };
     }
 
     this.textLayerEl.appendChild(frag);

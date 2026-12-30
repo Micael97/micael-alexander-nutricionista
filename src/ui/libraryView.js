@@ -1,16 +1,30 @@
 /**
- * Aba 1 — Biblioteca e Busca Rápida (Etapa 1 + Etapa 3)
+ * Aba 1 — Biblioteca e Busca Rápida
  *
- * Funcionalidades:
- * - Login via Firebase Auth (Google Sign-In) + Drive API v3 (catálogo + cache offline).
- * - Campo de busca rápida por termos e tópicos nos PDFs já indexados no IndexedDB
- *   (exibindo nome do arquivo, número da página e trecho destacado; ao clicar, abre direto na página).
- * - Botão para indexar / reindexar cada PDF sob demanda em lotes (com barra de progresso e Cancelar).
- * - Tópicos/tags personalizados por documento sincronizados no Firestore.
+ * Recursos:
+ * - Capas reais nos cards de PDF (miniatura local da Página 1 em IndexedDB + thumbnailLink do Drive).
+ * - Busca rápida por termos tanto nos PDFs indexados (IndexedDB com número da página e trecho)
+ *   quanto nos livros NÃO indexados diretamente via Google Drive API v3 (`fullText contains`).
+ * - Campo dedicado somente com os Termos ao lado de "PDF local" (termos salvos + tópicos dos PDFs,
+ *   clicáveis para buscar em toda a biblioteca com 1 toque).
+ * - Indexação/reindexação em lotes sob demanda + Tópicos/tags por documento sincronizados no Firestore.
  */
 
 import { formatFileSize, formatShortDate } from '../services/driveService.js';
 import { normalizeSearchText, searchIndexedContent } from '../services/searchIndexService.js';
+
+const SAVED_TERMS_KEY = 'man_saved_study_terms_v1';
+
+const DEFAULT_NUTRITION_TERMS = [
+  'Insulina',
+  'Proteína',
+  'Leucina',
+  'Microbiota',
+  'Vitamina D',
+  'Sarcopenia',
+  'Comportamento alimentar',
+  'Glicólise',
+];
 
 const GOOGLE_G_SVG = `
   <svg version="1.1" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" class="gsi-icon" aria-hidden="true">
@@ -21,6 +35,25 @@ const GOOGLE_G_SVG = `
   </svg>
 `;
 
+function loadSavedTerms() {
+  try {
+    const raw = window.localStorage.getItem(SAVED_TERMS_KEY);
+    if (!raw) return [...DEFAULT_NUTRITION_TERMS];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) && parsed.length > 0 ? parsed : [...DEFAULT_NUTRITION_TERMS];
+  } catch {
+    return [...DEFAULT_NUTRITION_TERMS];
+  }
+}
+
+function saveTermsList(terms) {
+  try {
+    window.localStorage.setItem(SAVED_TERMS_KEY, JSON.stringify(terms));
+  } catch {
+    // ignora
+  }
+}
+
 function escapeHtml(str = '') {
   return String(str)
     .replace(/&/g, '&amp;')
@@ -30,9 +63,6 @@ function escapeHtml(str = '') {
     .replace(/'/g, '&#39;');
 }
 
-/**
- * Destaca termos pesquisados ignorando acentos (ex.: "nutricao" destaca "Nutrição").
- */
 function highlightAccentInsensitive(text, rawQuery) {
   const str = String(text || '');
   const tokens = normalizeSearchText(rawQuery)
@@ -41,7 +71,6 @@ function highlightAccentInsensitive(text, rawQuery) {
 
   if (tokens.length === 0) return escapeHtml(str);
 
-  // Mapeia cada caractere normalizado de volta ao índice no texto original
   const chars = Array.from(str);
   const normChars = chars.map((ch) => ch.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase());
   const normStr = normChars.join('');
@@ -78,8 +107,13 @@ function highlightAccentInsensitive(text, rawQuery) {
 export function createLibraryView(container, callbacks) {
   let searchQuery = '';
   let selectedTopic = 'all';
+  let termsPanelOpen = false;
+  let savedTerms = loadSavedTerms();
   let searchResults = [];
+  let driveSearchResults = [];
   let searchingContent = false;
+  let searchingDrive = false;
+  let driveSearchError = '';
   let searchTimer = null;
   let searchSerial = 0;
   let lastState = null;
@@ -95,72 +129,228 @@ export function createLibraryView(container, callbacks) {
     return Array.from(set).sort((a, b) => a.localeCompare(b, 'pt-BR'));
   }
 
-  function buildSearchResultsMarkup(state) {
-    const q = searchQuery.trim();
-    if (q.length < 2) return '';
+  function getMergedTerms(state) {
+    const combinedFiles = [...(state.localSessionFiles || []), ...(state.files || [])];
+    const docTopics = collectAllTopics(combinedFiles, state.progressMap);
+    const seen = new Set();
+    const list = [];
+    for (const term of [...savedTerms, ...docTopics]) {
+      const key = normalizeSearchText(term);
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      list.push(term);
+    }
+    return list;
+  }
 
-    const indexedCount = Object.keys(state.indexedDocs || {}).length;
-    if (indexedCount === 0) {
+  function buildCoverMarkup(file, coversMap) {
+    const localCover = coversMap?.[file.id] || '';
+    const driveThumb = file.thumbnailLink || '';
+    const src = localCover || driveThumb;
+    const cleanTitle = String(file.name || '').replace(/\.pdf$/i, '');
+
+    if (src) {
       return `
-        <div class="search-results-panel">
-          <div class="search-results-panel__head">
-            <strong>Busca no conteúdo dos PDFs</strong>
-            <span class="stage-tag">Nenhum PDF indexado ainda</span>
+        <div class="pdf-cover" aria-hidden="true">
+          <img
+            src="${escapeHtml(src)}"
+            alt=""
+            class="pdf-cover__img"
+            loading="lazy"
+            referrerpolicy="no-referrer"
+            onerror="this.style.display='none'; this.nextElementSibling.style.display='flex';"
+          />
+          <div class="pdf-cover__fallback" style="display: none;">
+            <span class="pdf-cover__tag">${file.source === 'local' ? 'LOCAL' : 'PDF'}</span>
+            <span class="pdf-cover__mini-title">${escapeHtml(cleanTitle.slice(0, 34))}</span>
           </div>
-          <p class="form-hint" style="margin: 6px 0 0;">
-            Clique em <strong>Indexar busca</strong> em qualquer PDF abaixo para pesquisar termos dentro das páginas (armazenado localmente em IndexedDB).
-          </p>
         </div>
       `;
     }
 
+    return `
+      <div class="pdf-cover" aria-hidden="true">
+        <div class="pdf-cover__fallback">
+          <span class="pdf-cover__tag">${file.source === 'local' ? 'LOCAL' : 'PDF'}</span>
+          <span class="pdf-cover__mini-title">${escapeHtml(cleanTitle.slice(0, 34))}</span>
+        </div>
+      </div>
+    `;
+  }
+
+  function buildTermsDrawerMarkup(state) {
+    if (!termsPanelOpen) return '';
+    const allTerms = getMergedTerms(state);
+
+    return `
+      <div class="terms-panel" id="library-terms-panel">
+        <div class="terms-panel__head">
+          <strong>Termos de Estudo</strong>
+          <form class="terms-add-form" id="form-add-study-term">
+            <input
+              type="text"
+              id="input-new-study-term"
+              class="form-control terms-add-input"
+              maxlength="60"
+              placeholder="Novo termo (ex.: Creatina, Ferro)..."
+              aria-label="Adicionar novo termo de estudo"
+            />
+            <button type="submit" class="btn btn--secondary btn--sm">+ Salvar</button>
+          </form>
+        </div>
+        <div class="terms-chips-list">
+          ${allTerms
+            .map((term) => {
+              const isCustom = savedTerms.includes(term);
+              const isActive = normalizeSearchText(searchQuery) === normalizeSearchText(term);
+              return `
+                <span class="term-pill ${isActive ? 'is-active' : ''}">
+                  <button type="button" class="term-pill__btn" data-pick-term="${escapeHtml(term)}">${escapeHtml(term)}</button>
+                  ${
+                    isCustom
+                      ? `<button type="button" class="term-pill__del" data-del-term="${escapeHtml(term)}" aria-label="Remover termo ${escapeHtml(term)}">×</button>`
+                      : ''
+                  }
+                </span>
+              `;
+            })
+            .join('')}
+        </div>
+      </div>
+    `;
+  }
+
+  function buildSearchResultsMarkup(state) {
+    const q = searchQuery.trim();
+    if (q.length < 2) return '';
+
+    const indexedIds = new Set(Object.keys(state.indexedDocs || {}));
+    const indexedCount = indexedIds.size;
+
+    // 1. Resultados locais em PDFs indexados (com página exata e trecho)
+    let localSection = '';
     if (searchingContent) {
-      return `
-        <div class="search-results-panel">
+      localSection = `
+        <div class="search-results-block">
           <div class="search-results-panel__head">
             <strong>Buscando “${escapeHtml(q)}” nos PDFs indexados...</strong>
           </div>
         </div>
       `;
-    }
+    } else if (searchResults.length > 0) {
+      const hitsHtml = searchResults
+        .map(
+          (hit, idx) => `
+          <button type="button" class="search-hit-card" data-search-hit-idx="${idx}">
+            <div class="search-hit-card__top">
+              <span class="search-hit-card__file">${escapeHtml(hit.fileName)}</span>
+              <span class="page-pill">Pág. ${hit.pageNumber}</span>
+            </div>
+            <p class="search-hit-card__snippet">${highlightAccentInsensitive(hit.snippet, q)}</p>
+          </button>
+        `
+        )
+        .join('');
 
-    if (searchResults.length === 0) {
-      return `
-        <div class="search-results-panel">
+      localSection = `
+        <div class="search-results-block">
           <div class="search-results-panel__head">
-            <strong>Busca no texto (${indexedCount} ${indexedCount === 1 ? 'PDF indexado' : 'PDFs indexados'})</strong>
-            <span class="stage-tag">0 ocorrências</span>
+            <strong>Nos PDFs indexados (página exata)</strong>
+            <span class="status-pill status-pill--ok">${searchResults.length} ${searchResults.length === 1 ? 'página' : 'páginas'}</span>
           </div>
-          <p class="form-hint" style="margin: 6px 0 0;">
-            Nenhuma página indexada contém “${escapeHtml(q)}”. Se o termo estiver em outro livro, indexe-o pelo botão <strong>Indexar busca</strong>.
-          </p>
+          <div class="search-hits-list">${hitsHtml}</div>
+        </div>
+      `;
+    } else if (indexedCount > 0) {
+      localSection = `
+        <div class="search-results-block">
+          <div class="search-results-panel__head">
+            <strong>Nos PDFs indexados (${indexedCount})</strong>
+            <span class="stage-tag">0 ocorrências locais</span>
+          </div>
         </div>
       `;
     }
 
-    const hitsHtml = searchResults
-      .map(
-        (hit, idx) => `
-        <button type="button" class="search-hit-card" data-search-hit-idx="${idx}">
-          <div class="search-hit-card__top">
-            <span class="search-hit-card__file">${escapeHtml(hit.fileName)}</span>
-            <span class="page-pill">Pág. ${hit.pageNumber}</span>
-          </div>
-          <p class="search-hit-card__snippet">${highlightAccentInsensitive(hit.snippet, q)}</p>
-        </button>
-      `
-      )
-      .join('');
+    // 2. Resultados em livros NÃO indexados via Google Drive fullText search
+    let driveSection = '';
+    if (state.driveConfigured && state.folderId) {
+      const nonIndexedDriveHits = driveSearchResults.filter((f) => !indexedIds.has(f.id));
 
-    return `
-      <div class="search-results-panel">
-        <div class="search-results-panel__head">
-          <strong>Ocorrências nos PDFs indexados</strong>
-          <span class="status-pill status-pill--ok">${searchResults.length} ${searchResults.length === 1 ? 'página' : 'páginas'}</span>
-        </div>
-        <div class="search-hits-list">${hitsHtml}</div>
-      </div>
-    `;
+      if (!state.driveConnected) {
+        driveSection = `
+          <div class="search-results-block search-results-block--drive">
+            <div class="search-results-panel__head">
+              <strong>Livros não indexados (Google Drive)</strong>
+              <button type="button" class="btn btn--secondary btn--sm" id="btn-search-drive-non-indexed">
+                Buscar também nos não indexados
+              </button>
+            </div>
+            <p class="form-hint" style="margin-top: 5px;">
+              Pesquisa o termo “${escapeHtml(q)}” dentro de todos os livros da sua pasta no Drive mesmo sem indexar localmente.
+            </p>
+          </div>
+        `;
+      } else if (searchingDrive) {
+        driveSection = `
+          <div class="search-results-block search-results-block--drive">
+            <div class="search-results-panel__head">
+              <strong>Pesquisando “${escapeHtml(q)}” nos livros não indexados do Drive...</strong>
+            </div>
+          </div>
+        `;
+      } else if (driveSearchError) {
+        driveSection = `
+          <div class="search-results-block search-results-block--drive">
+            <div class="search-results-panel__head">
+              <strong>Busca no Google Drive</strong>
+              <button type="button" class="btn btn--secondary btn--sm" id="btn-search-drive-non-indexed">Tentar novamente</button>
+            </div>
+            <p class="form-hint" style="margin-top: 5px;">${escapeHtml(driveSearchError)}</p>
+          </div>
+        `;
+      } else if (nonIndexedDriveHits.length > 0) {
+        const driveHitsHtml = nonIndexedDriveHits
+          .map(
+            (file, idx) => `
+            <div class="drive-hit-row">
+              <div class="drive-hit-row__info">
+                <span class="search-hit-card__file">${escapeHtml(file.name)}</span>
+                <span class="form-hint">Encontrado pelo Google Drive · ainda não indexado localmente</span>
+              </div>
+              <div class="drive-hit-row__actions">
+                <button type="button" class="btn btn--secondary btn--sm" data-drive-hit-index="${idx}">Indexar p/ ver páginas</button>
+                <button type="button" class="btn btn--primary btn--sm" data-drive-hit-open="${idx}">Abrir</button>
+              </div>
+            </div>
+          `
+          )
+          .join('');
+
+        driveSection = `
+          <div class="search-results-block search-results-block--drive">
+            <div class="search-results-panel__head">
+              <strong>Encontrados em livros não indexados (Drive)</strong>
+              <span class="status-pill status-pill--ok">${nonIndexedDriveHits.length} ${nonIndexedDriveHits.length === 1 ? 'livro' : 'livros'}</span>
+            </div>
+            <div class="search-hits-list">${driveHitsHtml}</div>
+          </div>
+        `;
+      } else {
+        driveSection = `
+          <div class="search-results-block search-results-block--drive">
+            <div class="search-results-panel__head">
+              <strong>Livros não indexados (Google Drive)</strong>
+              <span class="stage-tag">0 livros extras com “${escapeHtml(q)}”</span>
+            </div>
+          </div>
+        `;
+      }
+    }
+
+    if (!localSection && !driveSection) return '';
+
+    return `<div class="search-results-panel">${localSection}${driveSection}</div>`;
   }
 
   function buildCardsAreaMarkup(state) {
@@ -177,6 +367,7 @@ export function createLibraryView(container, callbacks) {
       filesError,
       progressMap,
       cachedPdfIds,
+      coversMap,
       indexedDocs,
       indexingState,
     } = state;
@@ -203,14 +394,11 @@ export function createLibraryView(container, callbacks) {
               <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
             </div>
             <h2>Configure sua biblioteca pessoal</h2>
-            <p>Insira as credenciais públicas do seu projeto Firebase, o OAuth Web Client ID do Google Cloud e o ID da sua pasta de PDFs no Google Drive.</p>
+            <p>Insira as credenciais públicas do Firebase, o OAuth Web Client ID e o link da pasta do Drive.</p>
             <div class="state-surface__actions">
               <button type="button" class="btn btn--primary" id="btn-lib-open-setup">Abrir Configurações</button>
-            </div>
-            <div class="divider-label">ou teste o leitor agora mesmo</div>
-            <div class="state-surface__actions">
               <label class="btn btn--secondary" for="input-local-pdf-lib">
-                Abrir PDF local (teste)
+                Abrir PDF local
                 <input type="file" id="input-local-pdf-lib" accept="application/pdf" class="sr-only" />
               </label>
             </div>
@@ -224,7 +412,7 @@ export function createLibraryView(container, callbacks) {
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
             </div>
             <h2>Entre com sua conta Google</h2>
-            <p>O login via Firebase Authentication protege seus grifos, notas, tópicos e última página lida, sincronizando tudo entre PC e celular.</p>
+            <p>O login via Firebase protege seus grifos, cadernos, tópicos e última página lida entre PC e celular.</p>
             <div class="state-surface__actions">
               <button type="button" class="gsi-material-button" id="btn-lib-firebase-login">
                 ${GOOGLE_G_SVG}
@@ -245,7 +433,7 @@ export function createLibraryView(container, callbacks) {
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
             </div>
             <h2>Vincule sua pasta de estudos no Google Drive</h2>
-            <p>Informe o <strong>OAuth Web Client ID</strong> e o <strong>link ou ID da pasta</strong> onde ficam seus livros e artigos de Nutrição em PDF.</p>
+            <p>Informe o <strong>OAuth Web Client ID</strong> e o <strong>link da pasta</strong> dos seus PDFs.</p>
             <div class="state-surface__actions">
               <button type="button" class="btn btn--primary" id="btn-lib-open-setup">Configurar Google Drive</button>
               <label class="btn btn--secondary" for="input-local-pdf-lib">
@@ -263,7 +451,7 @@ export function createLibraryView(container, callbacks) {
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
             </div>
             <h2>${driveExpired ? 'Sessão do Drive expirada' : 'Conecte seu Google Drive'}</h2>
-            <p>Autorize acesso somente leitura (<code>drive.readonly</code>) para carregar a lista de PDFs da sua pasta. Depois, o catálogo e os livros abertos ficam em cache local neste dispositivo.</p>
+            <p>Autorize acesso somente leitura para carregar sua pasta com as capas dos PDFs.</p>
             <div class="state-surface__actions">
               <button type="button" class="gsi-material-button" id="btn-lib-connect-drive">
                 ${GOOGLE_G_SVG}
@@ -284,7 +472,7 @@ export function createLibraryView(container, callbacks) {
         <div class="state-surface">
           <div class="spinner spinner--dark" style="margin: 0 auto 14px;" aria-hidden="true"></div>
           <h2>Carregando PDFs da pasta...</h2>
-          <p>Consultando Google Drive API v3 em modo somente leitura.</p>
+          <p>Consultando Google Drive API v3 com capas e metadados.</p>
         </div>
       `;
     }
@@ -296,7 +484,7 @@ export function createLibraryView(container, callbacks) {
           <p>${escapeHtml(filesError)}</p>
           <div class="state-surface__actions">
             <button type="button" class="btn btn--primary" id="btn-lib-refresh">Tentar novamente</button>
-            <button type="button" class="btn btn--secondary" id="btn-lib-open-setup">Verificar Pasta / Client ID</button>
+            <button type="button" class="btn btn--secondary" id="btn-lib-open-setup">Verificar Configurações</button>
           </div>
         </div>
       `;
@@ -305,11 +493,11 @@ export function createLibraryView(container, callbacks) {
     if (filteredFiles.length === 0) {
       return `
         <div class="state-surface">
-          <h2>${combinedFiles.length === 0 ? 'Nenhum PDF encontrado nesta pasta' : 'Nenhum título ou tópico corresponde ao filtro'}</h2>
+          <h2>${combinedFiles.length === 0 ? 'Nenhum PDF encontrado nesta pasta' : 'Nenhum título corresponde ao filtro'}</h2>
           <p>${
             combinedFiles.length === 0
-              ? 'Verifique se os arquivos da pasta selecionada possuem extensão .pdf e não estão na lixeira.'
-              : 'Veja acima se houve ocorrências no conteúdo dos PDFs indexados ou limpe o filtro.'
+              ? 'Verifique se os arquivos da pasta selecionada possuem extensão .pdf.'
+              : 'Veja acima os resultados encontrados no conteúdo dos livros indexados e do Google Drive.'
           }</p>
           <div class="state-surface__actions">
             <button type="button" class="btn btn--secondary" id="btn-lib-refresh">Atualizar lista</button>
@@ -356,7 +544,7 @@ export function createLibraryView(container, callbacks) {
         return `
           <article class="pdf-card">
             <div class="pdf-card__head">
-              <div class="pdf-badge" aria-hidden="true">${file.source === 'local' ? 'LOC' : 'PDF'}</div>
+              ${buildCoverMarkup(file, coversMap)}
               <div class="pdf-card__info">
                 <h3 class="pdf-card__title" title="${escapeHtml(file.name)}">${highlightAccentInsensitive(file.name, searchQuery)}</h3>
                 <div class="pdf-card__meta">
@@ -364,10 +552,9 @@ export function createLibraryView(container, callbacks) {
                   ${file.modifiedTime ? `<span>· ${formatShortDate(file.modifiedTime)}</span>` : ''}
                   ${isCachedOffline ? '<span class="meta-offline-dot">· Offline</span>' : ''}
                 </div>
+                ${tagsMarkup}
               </div>
             </div>
-
-            ${tagsMarkup}
 
             ${
               lastPage > 0
@@ -413,15 +600,74 @@ export function createLibraryView(container, callbacks) {
   }
 
   function bindDynamicResults(state) {
+    const termsRoot = container.querySelector('#library-terms-root');
     const searchRoot = container.querySelector('#library-search-results');
     const cardsRoot = container.querySelector('#library-cards-root');
     const combinedFiles = [...(state.localSessionFiles || []), ...(state.files || [])];
+    const indexedIds = new Set(Object.keys(state.indexedDocs || {}));
+    const nonIndexedDriveHits = driveSearchResults.filter((f) => !indexedIds.has(f.id));
+
+    termsRoot?.querySelector('#form-add-study-term')?.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const input = termsRoot.querySelector('#input-new-study-term');
+      const val = String(input?.value || '').trim().slice(0, 60);
+      if (!val) return;
+      if (!savedTerms.some((t) => normalizeSearchText(t) === normalizeSearchText(val))) {
+        savedTerms = [val, ...savedTerms];
+        saveTermsList(savedTerms);
+      }
+      searchQuery = val;
+      const searchInput = container.querySelector('#input-library-search');
+      if (searchInput) searchInput.value = val;
+      updateDynamicSectionsOnly(lastState || state);
+      triggerFullTextSearch(lastState || state);
+    });
+
+    termsRoot?.querySelectorAll('[data-pick-term]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const term = btn.getAttribute('data-pick-term') || '';
+        searchQuery = term;
+        const searchInput = container.querySelector('#input-library-search');
+        if (searchInput) searchInput.value = term;
+        updateDynamicSectionsOnly(lastState || state);
+        triggerFullTextSearch(lastState || state);
+      });
+    });
+
+    termsRoot?.querySelectorAll('[data-del-term]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const term = btn.getAttribute('data-del-term') || '';
+        savedTerms = savedTerms.filter((t) => t !== term);
+        saveTermsList(savedTerms);
+        updateDynamicSectionsOnly(lastState || state);
+      });
+    });
 
     searchRoot?.querySelectorAll('[data-search-hit-idx]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const idx = Number(btn.getAttribute('data-search-hit-idx'));
         const hit = searchResults[idx];
         if (hit) callbacks.onOpenSearchHit?.(hit);
+      });
+    });
+
+    searchRoot?.querySelector('#btn-search-drive-non-indexed')?.addEventListener('click', async () => {
+      await runDriveFullTextSearch(lastState || state, { interactive: true });
+    });
+
+    searchRoot?.querySelectorAll('[data-drive-hit-open]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const idx = Number(btn.getAttribute('data-drive-hit-open'));
+        const file = nonIndexedDriveHits[idx];
+        if (file) callbacks.onOpenFile?.(file);
+      });
+    });
+
+    searchRoot?.querySelectorAll('[data-drive-hit-index]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const idx = Number(btn.getAttribute('data-drive-hit-index'));
+        const file = nonIndexedDriveHits[idx];
+        if (file) callbacks.onIndexFile?.(file);
       });
     });
 
@@ -466,11 +712,33 @@ export function createLibraryView(container, callbacks) {
   }
 
   function updateDynamicSectionsOnly(state) {
+    const termsRoot = container.querySelector('#library-terms-root');
     const searchRoot = container.querySelector('#library-search-results');
     const cardsRoot = container.querySelector('#library-cards-root');
+    if (termsRoot) termsRoot.innerHTML = buildTermsDrawerMarkup(state);
     if (searchRoot) searchRoot.innerHTML = buildSearchResultsMarkup(state);
     if (cardsRoot) cardsRoot.innerHTML = buildCardsAreaMarkup(state);
     bindDynamicResults(state);
+  }
+
+  async function runDriveFullTextSearch(state, { interactive = false } = {}) {
+    const q = searchQuery.trim();
+    if (q.length < 2 || !callbacks.onSearchDriveFullText) return;
+
+    searchingDrive = true;
+    driveSearchError = '';
+    updateDynamicSectionsOnly(lastState || state);
+
+    try {
+      const results = await callbacks.onSearchDriveFullText(q, { interactive });
+      driveSearchResults = Array.isArray(results) ? results : [];
+    } catch (err) {
+      driveSearchError = err?.message || 'Não foi possível buscar nos livros do Drive.';
+      driveSearchResults = [];
+    } finally {
+      searchingDrive = false;
+      updateDynamicSectionsOnly(lastState || state);
+    }
   }
 
   function triggerFullTextSearch(state) {
@@ -478,7 +746,10 @@ export function createLibraryView(container, callbacks) {
     const q = searchQuery.trim();
     if (q.length < 2) {
       searchResults = [];
+      driveSearchResults = [];
+      driveSearchError = '';
       searchingContent = false;
+      searchingDrive = false;
       updateDynamicSectionsOnly(state);
       return;
     }
@@ -493,7 +764,13 @@ export function createLibraryView(container, callbacks) {
       searchResults = hits;
       searchingContent = false;
       updateDynamicSectionsOnly(lastState || state);
-    }, 150);
+
+      // Se o Drive estiver conectado, busca automaticamente também nos livros NÃO indexados!
+      const curState = lastState || state;
+      if (curState.driveConnected && curState.folderId) {
+        await runDriveFullTextSearch(curState, { interactive: false });
+      }
+    }, 220);
   }
 
   function render(state) {
@@ -519,6 +796,7 @@ export function createLibraryView(container, callbacks) {
     }
 
     const indexedCount = Object.keys(indexedDocs || {}).length;
+    const termsCount = getMergedTerms(state).length;
 
     const firebaseStatusClass = user
       ? 'status-pill--ok'
@@ -569,7 +847,7 @@ export function createLibraryView(container, callbacks) {
           <div class="library-hero__top">
             <div>
               <h2 class="section-heading">Biblioteca e Busca Rápida</h2>
-              <p class="section-lead">Acervo privado de Nutrição com busca em texto completo (IndexedDB) e tópicos sincronizados.</p>
+              <p class="section-lead">Acervo privado de Nutrição com capas, busca em livros indexados e no Google Drive.</p>
             </div>
             <div class="status-row">
               <span class="status-pill ${firebaseStatusClass}">
@@ -595,7 +873,7 @@ export function createLibraryView(container, callbacks) {
             <input
               type="search"
               id="input-library-search"
-              placeholder="Buscar por termos nos PDFs indexados, títulos ou tópicos..."
+              placeholder="Buscar termos em livros indexados e no Drive..."
               value="${escapeHtml(searchQuery)}"
               aria-label="Buscar por termos, títulos ou tópicos na biblioteca"
             />
@@ -615,8 +893,18 @@ export function createLibraryView(container, callbacks) {
               <span>PDF local</span>
               <input type="file" id="input-local-pdf-toolbar" accept="application/pdf" class="sr-only" />
             </label>
+            <button
+              type="button"
+              class="btn btn--secondary btn--sm ${termsPanelOpen ? 'is-active-toggle' : ''}"
+              id="btn-toggle-terms-panel"
+              aria-expanded="${termsPanelOpen ? 'true' : 'false'}"
+            >
+              <span>Termos (${termsCount})</span>
+            </button>
           </div>
         </div>
+
+        <div id="library-terms-root">${buildTermsDrawerMarkup(state)}</div>
 
         ${topicPillsHtml}
 
@@ -625,7 +913,6 @@ export function createLibraryView(container, callbacks) {
       </div>
     `;
 
-    // Bind static toolbar & topic filter events
     const searchInput = container.querySelector('#input-library-search');
     if (searchInput) {
       searchInput.addEventListener('input', (e) => {
@@ -633,6 +920,14 @@ export function createLibraryView(container, callbacks) {
         triggerFullTextSearch(lastState || state);
       });
     }
+
+    container.querySelector('#btn-toggle-terms-panel')?.addEventListener('click', () => {
+      termsPanelOpen = !termsPanelOpen;
+      const btn = container.querySelector('#btn-toggle-terms-panel');
+      btn?.classList.toggle('is-active-toggle', termsPanelOpen);
+      btn?.setAttribute('aria-expanded', String(termsPanelOpen));
+      updateDynamicSectionsOnly(lastState || state);
+    });
 
     container.querySelector('#btn-toolbar-sync-drive')?.addEventListener('click', () => {
       if (driveConnected) {

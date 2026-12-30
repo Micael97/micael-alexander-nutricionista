@@ -266,3 +266,13 @@
     padding: 28px 28px 40px;
   }
 }
+
+/* Modo Leitor Completo (Tela Toda Estilo Kindle) */
+.app-shell.is-reader-fullscreen .app-header,
+.app-shell.is-reader-fullscreen .mobile-nav {
+  display: none !important;
+}
+
+.app-shell.is-reader-fullscreen .app-main {
+  height: 100dvh;
+}

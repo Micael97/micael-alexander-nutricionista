@@ -46,7 +46,7 @@ export async function listPdfsInFolder(folderId, authOptions = {}) {
   do {
     const params = new URLSearchParams({
       q: query,
-      fields: 'nextPageToken,files(id,name,size,modifiedTime,webViewLink)',
+      fields: 'nextPageToken,files(id,name,size,modifiedTime,webViewLink,thumbnailLink)',
       orderBy: 'name_natural',
       pageSize: '100',
       includeItemsFromAllDrives: 'true',
@@ -68,6 +68,7 @@ export async function listPdfsInFolder(folderId, authOptions = {}) {
           size: Number(item.size || 0),
           modifiedTime: item.modifiedTime || '',
           webViewLink: item.webViewLink || '',
+          thumbnailLink: item.thumbnailLink || '',
           source: 'drive',
         });
       }
@@ -77,6 +78,43 @@ export async function listPdfsInFolder(folderId, authOptions = {}) {
   } while (pageToken);
 
   return files;
+}
+
+/**
+ * Busca full-text diretamente nos servidores do Google Drive (encontra termos até em livros
+ * que ainda não foram indexados localmente no IndexedDB).
+ */
+export async function searchDriveFullText(folderId, rawQuery, authOptions = {}) {
+  const safeId = assertSafeDriveId(folderId, 'ID da pasta');
+  const cleanTerm = String(rawQuery || '')
+    .trim()
+    .replace(/\\/g, '\\\\')
+    .replace(/'/g, "\\'")
+    .slice(0, 120);
+
+  if (cleanTerm.length < 2) return [];
+
+  const query = `'${safeId}' in parents and mimeType = 'application/pdf' and trashed = false and fullText contains '${cleanTerm}'`;
+  const params = new URLSearchParams({
+    q: query,
+    fields: 'files(id,name,size,modifiedTime,webViewLink,thumbnailLink)',
+    pageSize: '30',
+    includeItemsFromAllDrives: 'true',
+    supportsAllDrives: 'true',
+  });
+
+  const res = await fetchDriveApi(`${DRIVE_API_BASE}/files?${params.toString()}`, { method: 'GET' }, authOptions);
+  const data = await res.json();
+
+  return (data.files || []).map((item) => ({
+    id: item.id,
+    name: item.name,
+    size: Number(item.size || 0),
+    modifiedTime: item.modifiedTime || '',
+    webViewLink: item.webViewLink || '',
+    thumbnailLink: item.thumbnailLink || '',
+    source: 'drive',
+  }));
 }
 
 /**

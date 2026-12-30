@@ -9,8 +9,9 @@
  */
 
 const DB_NAME = 'man_pdf_cache_v1';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const STORE_NAME = 'pdfs';
+const COVERS_STORE = 'covers';
 const MAX_CACHED_DOCS = 6;
 const CATALOG_STORAGE_KEY = 'man_drive_catalog_v1';
 
@@ -29,6 +30,9 @@ function openCacheDb() {
           if (!db.objectStoreNames.contains(STORE_NAME)) {
             const store = db.createObjectStore(STORE_NAME, { keyPath: 'fileId' });
             store.createIndex('accessedAt', 'accessedAt', { unique: false });
+          }
+          if (!db.objectStoreNames.contains(COVERS_STORE)) {
+            db.createObjectStore(COVERS_STORE, { keyPath: 'fileId' });
           }
         };
         req.onsuccess = () => resolve(req.result);
@@ -166,19 +170,67 @@ export async function listCachedPdfIds() {
 }
 
 /**
- * Limpa o cache de PDFs locais (ex.: ao sair da conta).
+ * Limpa o cache de PDFs e capas locais (ex.: ao sair da conta).
  */
 export async function clearCachedPdfs() {
   const db = await openCacheDb();
   if (!db) return;
   await new Promise((resolve) => {
     try {
-      const tx = db.transaction(STORE_NAME, 'readwrite');
+      const stores = [STORE_NAME];
+      if (db.objectStoreNames.contains(COVERS_STORE)) stores.push(COVERS_STORE);
+      const tx = db.transaction(stores, 'readwrite');
       tx.objectStore(STORE_NAME).clear();
+      if (stores.includes(COVERS_STORE)) tx.objectStore(COVERS_STORE).clear();
       tx.oncomplete = () => resolve();
       tx.onerror = () => resolve();
     } catch {
       resolve();
+    }
+  });
+}
+
+/**
+ * Salva a capa renderizada (Página 1 em JPEG reduzido) no IndexedDB para exibição instantânea na Biblioteca.
+ */
+export async function savePdfCover(fileId, dataUrl) {
+  if (!fileId || !dataUrl) return;
+  const db = await openCacheDb();
+  if (!db || !db.objectStoreNames.contains(COVERS_STORE)) return;
+
+  await new Promise((resolve) => {
+    try {
+      const tx = db.transaction(COVERS_STORE, 'readwrite');
+      tx.objectStore(COVERS_STORE).put({ fileId, dataUrl, updatedAt: Date.now() });
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+}
+
+/**
+ * Carrega todas as capas renderizadas localmente `{ [fileId]: dataUrl }`.
+ */
+export async function loadAllPdfCovers() {
+  const db = await openCacheDb();
+  if (!db || !db.objectStoreNames.contains(COVERS_STORE)) return {};
+
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(COVERS_STORE, 'readonly');
+      const req = tx.objectStore(COVERS_STORE).getAll();
+      req.onsuccess = () => {
+        const map = {};
+        for (const rec of req.result || []) {
+          if (rec?.fileId && rec?.dataUrl) map[rec.fileId] = rec.dataUrl;
+        }
+        resolve(map);
+      };
+      req.onerror = () => resolve({});
+    } catch {
+      resolve({});
     }
   });
 }
@@ -216,6 +268,7 @@ export function saveCachedDriveCatalog(folderId, files) {
           size: f.size || 0,
           modifiedTime: f.modifiedTime || '',
           webViewLink: f.webViewLink || '',
+          thumbnailLink: f.thumbnailLink || '',
           source: 'drive',
         })),
       })

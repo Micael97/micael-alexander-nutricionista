@@ -38,12 +38,19 @@ import {
   onDriveAuthChange,
   DriveAuthError,
 } from './services/googleDriveAuth.js';
-import { getDriveFolderInfo, listPdfsInFolder, downloadPdfBytes } from './services/driveService.js';
+import {
+  getDriveFolderInfo,
+  listPdfsInFolder,
+  searchDriveFullText,
+  downloadPdfBytes,
+} from './services/driveService.js';
 import {
   getCachedPdfBytes,
   saveCachedPdfBytes,
   listCachedPdfIds,
   clearCachedPdfs,
+  savePdfCover,
+  loadAllPdfCovers,
   loadCachedDriveCatalog,
   saveCachedDriveCatalog,
   clearCachedDriveCatalog,
@@ -79,6 +86,7 @@ const state = {
   files: loadCachedDriveCatalog(initialConfig.driveFolderId),
   localSessionFiles: [],
   cachedPdfIds: new Set(),
+  coversMap: {},
   indexedDocs: {},
   indexingState: null, // { fileId, currentPage, totalPages, percent, stage }
   loadingFiles: false,
@@ -101,6 +109,7 @@ let activeIndexAbortController = null;
 let rulesWarningShown = false;
 
 // DOM references
+const appShell = document.getElementById('app');
 const headerAuthSlot = document.getElementById('header-auth-slot');
 const reconnectBanner = document.getElementById('drive-reconnect-banner');
 const reconnectDetail = document.getElementById('drive-reconnect-detail');
@@ -309,6 +318,7 @@ function buildViewState() {
     files: state.files,
     localSessionFiles: state.localSessionFiles,
     cachedPdfIds: state.cachedPdfIds,
+    coversMap: state.coversMap,
     indexedDocs: state.indexedDocs,
     indexingState: state.indexingState,
     loadingFiles: state.loadingFiles,
@@ -331,6 +341,9 @@ function renderAllViews() {
 function switchTab(tabName) {
   if (!panels[tabName]) return;
   state.activeTab = tabName;
+
+  // Modo leitor completo tela cheia estilo Kindle ao entrar na aba Leitor
+  appShell?.classList.toggle('is-reader-fullscreen', tabName === 'reader');
 
   for (const [key, el] of Object.entries(panels)) {
     const active = key === tabName;
@@ -1226,12 +1239,32 @@ const libraryView = createLibraryView(panels.library, {
   onCancelIndexing: handleCancelIndexing,
   onOpenSearchHit: handleOpenSearchHit,
   onEditDocumentTags: handleEditDocumentTags,
+  onSearchDriveFullText: async (query, { interactive = false } = {}) => {
+    if (!state.config.driveFolderId) return [];
+    const results = await searchDriveFullText(state.config.driveFolderId, query, {
+      clientId: state.config.googleClientId,
+      interactive,
+      hint: getDriveHintEmail(),
+    });
+    state.driveConnected = hasValidAccessToken();
+    state.driveExpired = false;
+    return results;
+  },
 });
 
 const readerView = createReaderView(panels.reader, {
   onBackToLibrary: () => {
     switchTab('library');
     renderAllViews();
+  },
+  onGoToNotebook: () => {
+    switchTab('notebook');
+    renderAllViews();
+  },
+  onCoverCaptured: (fileId, dataUrl) => {
+    if (!fileId || !dataUrl) return;
+    state.coversMap[fileId] = dataUrl;
+    savePdfCover(fileId, dataUrl).catch(() => {});
   },
   onPageChanged: handlePageChanged,
   onReconnectDrive: () => handleConnectOrReconnectDrive({ interactive: true }),
@@ -1303,10 +1336,11 @@ if (document.readyState === 'complete') {
   window.addEventListener('load', tryInitGis);
 }
 
-// Carrega metadados de cache offline e índice de busca IndexedDB na inicialização
-Promise.all([listCachedPdfIds(), listIndexedDocuments()])
-  .then(([cachedIds, indexedDocs]) => {
+// Carrega cache offline, capas renderizadas e índice de busca IndexedDB na inicialização
+Promise.all([listCachedPdfIds(), loadAllPdfCovers(), listIndexedDocuments()])
+  .then(([cachedIds, coversMap, indexedDocs]) => {
     state.cachedPdfIds = cachedIds;
+    state.coversMap = coversMap || {};
     state.indexedDocs = indexedDocs;
     renderAllViews();
   })

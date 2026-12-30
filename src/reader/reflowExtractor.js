@@ -139,16 +139,73 @@ export function extractReflowBlocks(textContent) {
 }
 
 /**
+ * Reconstrói texto limpo de um Range dentro da camada de texto do PDF (evita palavras grudadas
+ * e desfaz hifenização de fim de linha).
+ */
+function extractCleanRangeText(containerEl, range) {
+  if (containerEl.classList?.contains('pdf-text-layer')) {
+    const spans = Array.from(containerEl.querySelectorAll('.pdf-text-span'));
+    const parts = [];
+    let prev = null;
+
+    for (const span of spans) {
+      if (!range.intersectsNode(span)) continue;
+      const spanRange = document.createRange();
+      spanRange.selectNodeContents(span);
+
+      if (range.compareBoundaryPoints(Range.START_TO_START, spanRange) > 0) {
+        spanRange.setStart(range.startContainer, range.startOffset);
+      }
+      if (range.compareBoundaryPoints(Range.END_TO_END, spanRange) < 0) {
+        spanRange.setEnd(range.endContainer, range.endOffset);
+      }
+
+      const chunk = spanRange.toString();
+      if (!chunk) continue;
+
+      const top = Number(span.dataset.top || 0);
+      const left = Number(span.dataset.left || 0);
+      const right = Number(span.dataset.right || 0);
+      const fh = Number(span.dataset.fh || 12);
+      const eol = span.dataset.eol === '1';
+
+      if (prev) {
+        const lineChanged = Math.abs(top - prev.top) > Math.max(3, fh * 0.42);
+        const horizontalGap = left - prev.right;
+        const hasWordGap = horizontalGap > fh * 0.12;
+        const prevText = parts[parts.length - 1] || '';
+        const prevEndsSpace = /\s$/.test(prevText);
+        const curStartsSpace = /^\s/.test(chunk);
+        const prevEndsHyphen = /[a-zA-Záàâãéêíóôõúç]-$/.test(prevText);
+
+        if (lineChanged && prevEndsHyphen && /^[a-zA-Záàâãéêíóôõúç]/.test(chunk.trimStart())) {
+          parts[parts.length - 1] = prevText.slice(0, -1);
+        } else if (!prevEndsSpace && !curStartsSpace && (lineChanged || hasWordGap || prev.eol)) {
+          parts.push(' ');
+        }
+      }
+
+      parts.push(chunk);
+      prev = { top, left, right, fh, eol };
+    }
+
+    if (parts.length > 0) {
+      return normalizeWhitespace(parts.join(''));
+    }
+  }
+
+  return normalizeWhitespace(range.toString());
+}
+
+/**
  * Extrai `selectedText`, `contextBefore` e `contextAfter` a partir de um Range dentro de um container.
  */
 export function extractSelectionWithContext(containerEl, range, contextWindow = 80) {
   if (!containerEl || !range) return null;
 
-  const selectedRaw = range.toString();
-  const selectedText = normalizeWhitespace(selectedRaw);
+  const selectedText = extractCleanRangeText(containerEl, range);
   if (!selectedText) return null;
 
-  // Texto completo antes da seleção dentro do container
   let contextBefore = '';
   let contextAfter = '';
 
@@ -156,13 +213,13 @@ export function extractSelectionWithContext(containerEl, range, contextWindow = 
     const beforeRange = document.createRange();
     beforeRange.selectNodeContents(containerEl);
     beforeRange.setEnd(range.startContainer, range.startOffset);
-    const beforeNorm = normalizeWhitespace(beforeRange.toString());
+    const beforeNorm = extractCleanRangeText(containerEl, beforeRange);
     contextBefore = beforeNorm.slice(-contextWindow);
 
     const afterRange = document.createRange();
     afterRange.selectNodeContents(containerEl);
     afterRange.setStart(range.endContainer, range.endOffset);
-    const afterNorm = normalizeWhitespace(afterRange.toString());
+    const afterNorm = extractCleanRangeText(containerEl, afterRange);
     contextAfter = afterNorm.slice(0, contextWindow);
   } catch {
     // fallback silencioso se o range tocar nós externos
