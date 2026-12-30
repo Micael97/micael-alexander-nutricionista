@@ -81,11 +81,11 @@ export async function listPdfsInFolder(folderId, authOptions = {}) {
 }
 
 /**
- * Busca full-text diretamente nos servidores do Google Drive (encontra termos até em livros
- * que ainda não foram indexados localmente no IndexedDB).
+ * Busca full-text e por nome diretamente nos servidores do Google Drive.
+ * Encontra termos até em livros que ainda NÃO foram indexados localmente no IndexedDB,
+ * podendo buscar só na pasta principal (`scope: 'folder'`) ou em TODO o Google Drive (`scope: 'all'`).
  */
-export async function searchDriveFullText(folderId, rawQuery, authOptions = {}) {
-  const safeId = assertSafeDriveId(folderId, 'ID da pasta');
+export async function searchDriveFullText(folderId, rawQuery, { scope = 'all', ...authOptions } = {}) {
   const cleanTerm = String(rawQuery || '')
     .trim()
     .replace(/\\/g, '\\\\')
@@ -94,11 +94,14 @@ export async function searchDriveFullText(folderId, rawQuery, authOptions = {}) 
 
   if (cleanTerm.length < 2) return [];
 
-  const query = `'${safeId}' in parents and mimeType = 'application/pdf' and trashed = false and fullText contains '${cleanTerm}'`;
+  const safeFolderId = folderId ? assertSafeDriveId(folderId, 'ID da pasta') : '';
+  const scopeClause = scope === 'folder' && safeFolderId ? `'${safeFolderId}' in parents and ` : '';
+  const query = `${scopeClause}mimeType = 'application/pdf' and trashed = false and (fullText contains '${cleanTerm}' or name contains '${cleanTerm}')`;
+
   const params = new URLSearchParams({
     q: query,
-    fields: 'files(id,name,size,modifiedTime,webViewLink,thumbnailLink)',
-    pageSize: '30',
+    fields: 'files(id,name,size,modifiedTime,webViewLink,thumbnailLink,parents)',
+    pageSize: '40',
     includeItemsFromAllDrives: 'true',
     supportsAllDrives: 'true',
   });
@@ -106,15 +109,20 @@ export async function searchDriveFullText(folderId, rawQuery, authOptions = {}) 
   const res = await fetchDriveApi(`${DRIVE_API_BASE}/files?${params.toString()}`, { method: 'GET' }, authOptions);
   const data = await res.json();
 
-  return (data.files || []).map((item) => ({
-    id: item.id,
-    name: item.name,
-    size: Number(item.size || 0),
-    modifiedTime: item.modifiedTime || '',
-    webViewLink: item.webViewLink || '',
-    thumbnailLink: item.thumbnailLink || '',
-    source: 'drive',
-  }));
+  return (data.files || []).map((item) => {
+    const parents = Array.isArray(item.parents) ? item.parents : [];
+    const inMainFolder = Boolean(safeFolderId && parents.includes(safeFolderId));
+    return {
+      id: item.id,
+      name: item.name,
+      size: Number(item.size || 0),
+      modifiedTime: item.modifiedTime || '',
+      webViewLink: item.webViewLink || '',
+      thumbnailLink: item.thumbnailLink || '',
+      inMainFolder,
+      source: 'drive',
+    };
+  });
 }
 
 /**

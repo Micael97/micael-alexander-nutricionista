@@ -1239,9 +1239,10 @@ const libraryView = createLibraryView(panels.library, {
   onCancelIndexing: handleCancelIndexing,
   onOpenSearchHit: handleOpenSearchHit,
   onEditDocumentTags: handleEditDocumentTags,
-  onSearchDriveFullText: async (query, { interactive = false } = {}) => {
-    if (!state.config.driveFolderId) return [];
+  onSearchDriveFullText: async (query, { interactive = false, scope = 'all' } = {}) => {
+    if (scope === 'folder' && !state.config.driveFolderId) return [];
     const results = await searchDriveFullText(state.config.driveFolderId, query, {
+      scope,
       clientId: state.config.googleClientId,
       interactive,
       hint: getDriveHintEmail(),

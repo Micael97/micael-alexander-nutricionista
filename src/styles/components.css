@@ -2582,3 +2582,21 @@ textarea.form-control--note {
   background: var(--bg-paper);
   border-top: 1px solid var(--border-hairline);
 }
+
+/* Formulário de busca com botão Buscar + CTA de busca no Drive */
+.search-field-form {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+}
+
+.drive-search-cta-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  margin-top: 8px;
+}

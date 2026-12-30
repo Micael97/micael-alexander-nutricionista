@@ -111,11 +111,13 @@ export function createLibraryView(container, callbacks) {
   let savedTerms = loadSavedTerms();
   let searchResults = [];
   let driveSearchResults = [];
+  let driveSearchScope = 'all'; // 'all' (todo o Drive) | 'folder' (só pasta principal)
   let searchingContent = false;
   let searchingDrive = false;
   let driveSearchError = '';
   let searchTimer = null;
   let searchSerial = 0;
+  let driveSearchSerial = 0;
   let lastState = null;
 
   function collectAllTopics(files, progressMap) {
@@ -270,32 +272,51 @@ export function createLibraryView(container, callbacks) {
           </div>
         </div>
       `;
+    } else {
+      localSection = `
+        <div class="search-results-block">
+          <div class="search-results-panel__head">
+            <strong>Nos PDFs indexados (0)</strong>
+            <span class="stage-tag">Indexe livros para ver página exata</span>
+          </div>
+        </div>
+      `;
     }
 
-    // 2. Resultados em livros NÃO indexados via Google Drive fullText search
+    // 2. Resultados em livros NÃO indexados via Google Drive fullText + nome (pasta ou Todo o Drive)
     let driveSection = '';
-    if (state.driveConfigured && state.folderId) {
+    if (state.driveConfigured) {
       const nonIndexedDriveHits = driveSearchResults.filter((f) => !indexedIds.has(f.id));
+      const scopeToggleHtml = `
+        <div class="translation-lang-group" role="group" aria-label="Escopo da busca no Google Drive">
+          <button type="button" class="translation-lang-btn ${driveSearchScope === 'all' ? 'is-active' : ''}" data-drive-scope="all">Todo o Drive</button>
+          <button type="button" class="translation-lang-btn ${driveSearchScope === 'folder' ? 'is-active' : ''}" data-drive-scope="folder">Só esta pasta</button>
+        </div>
+      `;
 
-      if (!state.driveConnected) {
+      if (searchingDrive) {
         driveSection = `
           <div class="search-results-block search-results-block--drive">
             <div class="search-results-panel__head">
-              <strong>Livros não indexados (Google Drive)</strong>
-              <button type="button" class="btn btn--secondary btn--sm" id="btn-search-drive-non-indexed">
-                Buscar também nos não indexados
-              </button>
+              <strong>Pesquisando “${escapeHtml(q)}” em ${driveSearchScope === 'all' ? 'todo o Google Drive' : 'livros não indexados da pasta'}...</strong>
+              ${scopeToggleHtml}
             </div>
-            <p class="form-hint" style="margin-top: 5px;">
-              Pesquisa o termo “${escapeHtml(q)}” dentro de todos os livros da sua pasta no Drive mesmo sem indexar localmente.
-            </p>
           </div>
         `;
-      } else if (searchingDrive) {
+      } else if (!state.driveConnected && driveSearchResults.length === 0 && !driveSearchError) {
         driveSection = `
           <div class="search-results-block search-results-block--drive">
             <div class="search-results-panel__head">
-              <strong>Pesquisando “${escapeHtml(q)}” nos livros não indexados do Drive...</strong>
+              <strong>Livros não indexados e outros PDFs no Drive</strong>
+              ${scopeToggleHtml}
+            </div>
+            <div class="drive-search-cta-row">
+              <p class="form-hint" style="margin: 0;">
+                Clique em <strong>Buscar</strong> (ou escolha um termo) para pesquisar “${escapeHtml(q)}” também em livros não indexados e em outras pastas do seu Google Drive.
+              </p>
+              <button type="button" class="btn btn--secondary btn--sm" id="btn-search-drive-non-indexed">
+                Buscar no Google Drive
+              </button>
             </div>
           </div>
         `;
@@ -303,8 +324,11 @@ export function createLibraryView(container, callbacks) {
         driveSection = `
           <div class="search-results-block search-results-block--drive">
             <div class="search-results-panel__head">
-              <strong>Busca no Google Drive</strong>
-              <button type="button" class="btn btn--secondary btn--sm" id="btn-search-drive-non-indexed">Tentar novamente</button>
+              <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                <strong>Busca no Google Drive</strong>
+                <button type="button" class="btn btn--secondary btn--sm" id="btn-search-drive-non-indexed">Tentar novamente</button>
+              </div>
+              ${scopeToggleHtml}
             </div>
             <p class="form-hint" style="margin-top: 5px;">${escapeHtml(driveSearchError)}</p>
           </div>
@@ -315,8 +339,11 @@ export function createLibraryView(container, callbacks) {
             (file, idx) => `
             <div class="drive-hit-row">
               <div class="drive-hit-row__info">
-                <span class="search-hit-card__file">${escapeHtml(file.name)}</span>
-                <span class="form-hint">Encontrado pelo Google Drive · ainda não indexado localmente</span>
+                <div style="display: flex; align-items: center; gap: 6px; min-width: 0;">
+                  <span class="search-hit-card__file">${highlightAccentInsensitive(file.name, q)}</span>
+                  ${file.inMainFolder === false ? '<span class="stage-tag">Outra pasta</span>' : ''}
+                </div>
+                <span class="form-hint">Encontrado no Google Drive (conteúdo ou título) · ainda não indexado localmente</span>
               </div>
               <div class="drive-hit-row__actions">
                 <button type="button" class="btn btn--secondary btn--sm" data-drive-hit-index="${idx}">Indexar p/ ver páginas</button>
@@ -330,8 +357,11 @@ export function createLibraryView(container, callbacks) {
         driveSection = `
           <div class="search-results-block search-results-block--drive">
             <div class="search-results-panel__head">
-              <strong>Encontrados em livros não indexados (Drive)</strong>
-              <span class="status-pill status-pill--ok">${nonIndexedDriveHits.length} ${nonIndexedDriveHits.length === 1 ? 'livro' : 'livros'}</span>
+              <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                <strong>Livros não indexados (${driveSearchScope === 'all' ? 'Todo o Drive' : 'Esta pasta'})</strong>
+                <span class="status-pill status-pill--ok">${nonIndexedDriveHits.length} ${nonIndexedDriveHits.length === 1 ? 'livro' : 'livros'}</span>
+              </div>
+              ${scopeToggleHtml}
             </div>
             <div class="search-hits-list">${driveHitsHtml}</div>
           </div>
@@ -340,8 +370,11 @@ export function createLibraryView(container, callbacks) {
         driveSection = `
           <div class="search-results-block search-results-block--drive">
             <div class="search-results-panel__head">
-              <strong>Livros não indexados (Google Drive)</strong>
-              <span class="stage-tag">0 livros extras com “${escapeHtml(q)}”</span>
+              <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                <strong>Livros não indexados (${driveSearchScope === 'all' ? 'Todo o Drive' : 'Esta pasta'})</strong>
+                <span class="stage-tag">0 livros extras com “${escapeHtml(q)}”</span>
+              </div>
+              ${scopeToggleHtml}
             </div>
           </div>
         `;
@@ -619,8 +652,7 @@ export function createLibraryView(container, callbacks) {
       searchQuery = val;
       const searchInput = container.querySelector('#input-library-search');
       if (searchInput) searchInput.value = val;
-      updateDynamicSectionsOnly(lastState || state);
-      triggerFullTextSearch(lastState || state);
+      triggerFullTextSearch(lastState || state, { immediate: true, interactiveDrive: true });
     });
 
     termsRoot?.querySelectorAll('[data-pick-term]').forEach((btn) => {
@@ -629,8 +661,8 @@ export function createLibraryView(container, callbacks) {
         searchQuery = term;
         const searchInput = container.querySelector('#input-library-search');
         if (searchInput) searchInput.value = term;
-        updateDynamicSectionsOnly(lastState || state);
-        triggerFullTextSearch(lastState || state);
+        // Ao clicar em um termo, busca IMEDIATAMENTE nos indexados + nos não indexados do Drive!
+        triggerFullTextSearch(lastState || state, { immediate: true, interactiveDrive: true });
       });
     });
 
@@ -640,6 +672,15 @@ export function createLibraryView(container, callbacks) {
         savedTerms = savedTerms.filter((t) => t !== term);
         saveTermsList(savedTerms);
         updateDynamicSectionsOnly(lastState || state);
+      });
+    });
+
+    searchRoot?.querySelectorAll('[data-drive-scope]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const nextScope = btn.getAttribute('data-drive-scope') || 'all';
+        if (nextScope === driveSearchScope && driveSearchResults.length > 0) return;
+        driveSearchScope = nextScope;
+        await runDriveFullTextSearch(lastState || state, { interactive: true });
       });
     });
 
@@ -725,26 +766,36 @@ export function createLibraryView(container, callbacks) {
     const q = searchQuery.trim();
     if (q.length < 2 || !callbacks.onSearchDriveFullText) return;
 
+    const serial = ++driveSearchSerial;
     searchingDrive = true;
     driveSearchError = '';
     updateDynamicSectionsOnly(lastState || state);
 
     try {
-      const results = await callbacks.onSearchDriveFullText(q, { interactive });
+      const results = await callbacks.onSearchDriveFullText(q, {
+        interactive,
+        scope: driveSearchScope,
+      });
+      if (serial !== driveSearchSerial) return;
       driveSearchResults = Array.isArray(results) ? results : [];
     } catch (err) {
+      if (serial !== driveSearchSerial) return;
       driveSearchError = err?.message || 'Não foi possível buscar nos livros do Drive.';
       driveSearchResults = [];
     } finally {
-      searchingDrive = false;
-      updateDynamicSectionsOnly(lastState || state);
+      if (serial === driveSearchSerial) {
+        searchingDrive = false;
+        updateDynamicSectionsOnly(lastState || state);
+      }
     }
   }
 
-  function triggerFullTextSearch(state) {
+  function triggerFullTextSearch(state, { immediate = false, interactiveDrive = false } = {}) {
     window.clearTimeout(searchTimer);
     const q = searchQuery.trim();
     if (q.length < 2) {
+      searchSerial += 1;
+      driveSearchSerial += 1;
       searchResults = [];
       driveSearchResults = [];
       driveSearchError = '';
@@ -754,23 +805,43 @@ export function createLibraryView(container, callbacks) {
       return;
     }
 
-    searchingContent = true;
-    updateDynamicSectionsOnly(state);
-
     const serial = ++searchSerial;
-    searchTimer = window.setTimeout(async () => {
+    driveSearchSerial += 1;
+    driveSearchResults = [];
+    driveSearchError = '';
+    searchingDrive = false;
+    searchingContent = true;
+
+    const runLocalSearch = async () => {
       const hits = await searchIndexedContent(q);
       if (serial !== searchSerial) return;
       searchResults = hits;
       searchingContent = false;
       updateDynamicSectionsOnly(lastState || state);
+    };
 
-      // Se o Drive estiver conectado, busca automaticamente também nos livros NÃO indexados!
-      const curState = lastState || state;
-      if (curState.driveConnected && curState.folderId) {
-        await runDriveFullTextSearch(curState, { interactive: false });
+    const curState = lastState || state;
+
+    if (immediate) {
+      // Executa busca local (indexados) e busca no Google Drive (não indexados + todo o Drive) EM PARALELO
+      // mantendo o gesto do usuário para conectar o Drive se ainda não estiver conectado nesta sessão.
+      updateDynamicSectionsOnly(curState);
+      runLocalSearch();
+      if (curState.driveConfigured && (curState.driveConnected || interactiveDrive)) {
+        runDriveFullTextSearch(curState, { interactive: interactiveDrive && !curState.driveConnected });
       }
-    }, 220);
+      return;
+    }
+
+    updateDynamicSectionsOnly(curState);
+    searchTimer = window.setTimeout(async () => {
+      await runLocalSearch();
+      if (serial !== searchSerial) return;
+      const latest = lastState || state;
+      if (latest.driveConfigured && latest.driveConnected) {
+        await runDriveFullTextSearch(latest, { interactive: false });
+      }
+    }, 240);
   }
 
   function render(state) {
@@ -868,16 +939,19 @@ export function createLibraryView(container, callbacks) {
         </div>
 
         <div class="toolbar-card">
-          <div class="search-field">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-            <input
-              type="search"
-              id="input-library-search"
-              placeholder="Buscar termos em livros indexados e no Drive..."
-              value="${escapeHtml(searchQuery)}"
-              aria-label="Buscar por termos, títulos ou tópicos na biblioteca"
-            />
-          </div>
+          <form class="search-field-form" id="form-library-search">
+            <div class="search-field">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+              <input
+                type="search"
+                id="input-library-search"
+                placeholder="Buscar termos ou livros (indexados e todo o Drive)..."
+                value="${escapeHtml(searchQuery)}"
+                aria-label="Buscar por termos, títulos ou tópicos na biblioteca e no Google Drive"
+              />
+            </div>
+            <button type="submit" class="btn btn--primary btn--sm" id="btn-library-search-submit">Buscar</button>
+          </form>
           <div class="toolbar-actions">
             ${
               driveConfigured && folderId
@@ -920,6 +994,12 @@ export function createLibraryView(container, callbacks) {
         triggerFullTextSearch(lastState || state);
       });
     }
+
+    container.querySelector('#form-library-search')?.addEventListener('submit', (e) => {
+      e.preventDefault();
+      if (searchInput) searchQuery = searchInput.value;
+      triggerFullTextSearch(lastState || state, { immediate: true, interactiveDrive: true });
+    });
 
     container.querySelector('#btn-toggle-terms-panel')?.addEventListener('click', () => {
       termsPanelOpen = !termsPanelOpen;
