@@ -1,0 +1,221 @@
+rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model — Micael Alexander Nutricionista
+// ===============================================================
+//
+// All user data is strictly isolated under `users/{uid}` and accessible
+// ONLY to the authenticated owner (`request.auth != null && request.auth.uid == uid`).
+// All other paths, including the root `users/{uid}` document and any
+// unlisted subcollections/documents, are denied by default.
+//
+// 1. Document: users/{uid}/settings/preferences
+//    Document ID: strictly `preferences`
+//    Fields (hasOnly):
+//      - driveFolderId:   string (required, 0..128 chars) - Google Drive folder ID
+//      - driveFolderName: string (required, 0..200 chars) - Cached Drive folder display name
+//      - updatedAt:       timestamp (required)            - Server timestamp of last update
+//
+// 2. Collection: users/{uid}/documents/{fileId}
+//    Document ID: Google Drive file ID (1..128 chars)
+//    Fields (hasOnly):
+//      - fileId:     string (required, == fileId, 1..128 chars, immutable) - PDF file ID
+//      - fileName:   string (required, 1..240 chars)                       - PDF display name
+//      - lastPage:   int    (required, 1..50000)                           - Last read page
+//      - totalPages: int    (required, 1..50000, >= lastPage)              - Total PDF pages
+//      - tags:       list   (optional, max 20 items, each string 1..60 chars) - Study tags
+//      - updatedAt:  timestamp (required)                                  - Last sync timestamp
+//
+// 3. Collection: users/{uid}/highlights/{highlightId}  (Stage 2)
+//    Document ID: highlight ID (1..128 chars)
+//    Fields (hasOnly):
+//      - fileId:        string    (required, 1..128 chars, immutable on update) - Parent PDF file ID
+//      - pageNumber:    int       (required, 1..50000)                          - Page of highlight
+//      - selectedText:  string    (required, 1..5000 chars)                     - Highlighted passage
+//      - contextBefore: string    (optional, 0..500 chars)                      - Surrounding text before
+//      - contextAfter:  string    (optional, 0..500 chars)                      - Surrounding text after
+//      - color:         string    (required, enum: yellow|green|blue|pink|orange)
+//      - note:          string    (optional, 0..10000 chars)                    - Linked clinical note
+//      - createdAt:     timestamp (required, immutable on update if present)    - Creation timestamp
+//      - updatedAt:     timestamp (required)                                    - Last edit timestamp
+//
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    // Check if the request comes from an authenticated Firebase Auth user
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    // Strict per-UID ownership check.
+    // OPTIONAL SINGLE-ACCOUNT LOCK:
+    // Because this is a personal study app, if you want to restrict the entire
+    // database to ONLY your single Google/Firebase UID, replace the return line with:
+    //   return isAuthenticated() && request.auth.uid == uid && request.auth.uid == 'REPLACE_WITH_YOUR_FIREBASE_UID';
+    // (You can find your UID in Firebase Console -> Authentication -> Users.)
+    function isOwner(uid) {
+      return isAuthenticated() && request.auth.uid == uid;
+    }
+
+    // Verify document contains ONLY allowed fields (prevents schema pollution)
+    function hasOnlyAllowedFields(data, fields) {
+      return data.keys().hasOnly(fields);
+    }
+
+    // Verify all required fields exist in the resulting document
+    function hasRequiredFields(data, fields) {
+      return data.keys().hasAll(fields);
+    }
+
+    // Validate required string within [minLen, maxLen]
+    function isValidString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    // Safely validate an optional string field (zero runtime trap when omitted)
+    function isValidOptionalString(data, field, minLen, maxLen) {
+      return !(field in data) || isValidString(data[field], minLen, maxLen);
+    }
+
+    // Validate an integer within [minVal, maxVal]
+    function isValidInt(val, minVal, maxVal) {
+      return val is int && val >= minVal && val <= maxVal;
+    }
+
+    // Safely validate a single tag element at `index` (short-circuits when index >= size)
+    function isValidTagItem(tags, index) {
+      return tags.size() <= index || isValidString(tags[index], 1, 60);
+    }
+
+    // Deep validation for optional `tags` list: list of at most 20 non-empty strings (<= 60 chars each)
+    function isValidTagsList(tags) {
+      return tags is list &&
+        tags.size() <= 20 &&
+        isValidTagItem(tags, 0) && isValidTagItem(tags, 1) &&
+        isValidTagItem(tags, 2) && isValidTagItem(tags, 3) &&
+        isValidTagItem(tags, 4) && isValidTagItem(tags, 5) &&
+        isValidTagItem(tags, 6) && isValidTagItem(tags, 7) &&
+        isValidTagItem(tags, 8) && isValidTagItem(tags, 9) &&
+        isValidTagItem(tags, 10) && isValidTagItem(tags, 11) &&
+        isValidTagItem(tags, 12) && isValidTagItem(tags, 13) &&
+        isValidTagItem(tags, 14) && isValidTagItem(tags, 15) &&
+        isValidTagItem(tags, 16) && isValidTagItem(tags, 17) &&
+        isValidTagItem(tags, 18) && isValidTagItem(tags, 19);
+    }
+
+    // ===============================================================
+    // Domain Validators (invoked on BOTH create and update)
+    // ===============================================================
+
+    function isValidPreferences(data) {
+      return hasOnlyAllowedFields(data, ['driveFolderId', 'driveFolderName', 'updatedAt']) &&
+        hasRequiredFields(data, ['driveFolderId', 'driveFolderName', 'updatedAt']) &&
+        isValidString(data.driveFolderId, 0, 128) &&
+        isValidString(data.driveFolderName, 0, 200) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidDocumentProgress(data, fileId) {
+      return hasOnlyAllowedFields(data, ['fileId', 'fileName', 'lastPage', 'totalPages', 'tags', 'updatedAt']) &&
+        hasRequiredFields(data, ['fileId', 'fileName', 'lastPage', 'totalPages', 'updatedAt']) &&
+        isValidString(data.fileId, 1, 128) &&
+        data.fileId == fileId &&
+        isValidString(data.fileName, 1, 240) &&
+        isValidInt(data.lastPage, 1, 50000) &&
+        isValidInt(data.totalPages, 1, 50000) &&
+        data.totalPages >= data.lastPage &&
+        (!('tags' in data) || isValidTagsList(data.tags)) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidHighlightColor(color) {
+      return color is string &&
+        color in ['yellow', 'green', 'blue', 'pink', 'orange'];
+    }
+
+    function isValidHighlight(data) {
+      return hasOnlyAllowedFields(data, [
+          'fileId',
+          'pageNumber',
+          'selectedText',
+          'contextBefore',
+          'contextAfter',
+          'color',
+          'note',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        hasRequiredFields(data, [
+          'fileId',
+          'pageNumber',
+          'selectedText',
+          'color',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        isValidString(data.fileId, 1, 128) &&
+        isValidInt(data.pageNumber, 1, 50000) &&
+        isValidString(data.selectedText, 1, 5000) &&
+        isValidOptionalString(data, 'contextBefore', 0, 500) &&
+        isValidOptionalString(data, 'contextAfter', 0, 500) &&
+        isValidHighlightColor(data.color) &&
+        isValidOptionalString(data, 'note', 0, 10000) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
+    match /users/{uid} {
+      // Root user document is not used by the client; keep denied.
+      allow read, write: if false;
+
+      // 1. User preferences (strictly document ID `preferences`)
+      match /settings/preferences {
+        allow read: if isOwner(uid);
+        allow create: if isOwner(uid) &&
+          isValidPreferences(request.resource.data);
+        allow update: if isOwner(uid) &&
+          isValidPreferences(request.resource.data);
+        allow delete: if isOwner(uid);
+      }
+
+      // 2. Reading progress & tags per PDF document
+      match /documents/{fileId} {
+        allow read: if isOwner(uid);
+        allow create: if isOwner(uid) &&
+          isValidDocumentProgress(request.resource.data, fileId);
+        allow update: if isOwner(uid) &&
+          isValidDocumentProgress(request.resource.data, fileId);
+        allow delete: if isOwner(uid);
+      }
+
+      // 3. Highlights & linked notes (Stage 2)
+      match /highlights/{highlightId} {
+        allow read: if isOwner(uid);
+        allow create: if isOwner(uid) &&
+          isValidString(highlightId, 1, 128) &&
+          isValidHighlight(request.resource.data);
+        allow update: if isOwner(uid) &&
+          isValidString(highlightId, 1, 128) &&
+          isValidHighlight(request.resource.data) &&
+          (!('createdAt' in resource.data) || request.resource.data.createdAt == resource.data.createdAt) &&
+          (!('fileId' in resource.data) || request.resource.data.fileId == resource.data.fileId);
+        allow delete: if isOwner(uid);
+      }
+    }
+
+    // Default deny for all unmatched paths
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

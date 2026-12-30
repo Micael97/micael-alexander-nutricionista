@@ -1,0 +1,127 @@
+/* ==========================================================================
+   Design Tokens — Micael Alexander Nutricionista
+   Editorial warm-paper study aesthetic (sage clinical + warm amber)
+   ========================================================================== */
+
+:root {
+  /* Color Palette (HSL curated) */
+  --bg-paper: hsl(48 33% 97%);        /* #FAF9F5 */
+  --bg-surface: hsl(0 0% 100%);       /* #FFFFFF */
+  --bg-subtle: hsl(42 22% 93%);       /* #F1EEE7 */
+  --bg-stage: hsl(156 10% 15%);       /* #222926 matte dark stage for PDF page contrast */
+  --bg-stage-elevated: hsl(156 10% 20%);
+
+  /* Brand & Semantic Colors */
+  --primary: hsl(161 48% 23%);        /* #1E5644 deep clinical forest */
+  --primary-hover: hsl(161 52% 18%);
+  --primary-soft: hsl(158 34% 93%);   /* soft sage wash */
+  --primary-border: hsl(160 28% 79%);
+
+  --accent: hsl(28 64% 44%);          /* #B86B28 warm terracotta amber */
+  --accent-soft: hsl(34 78% 94%);
+  --accent-border: hsl(31 54% 80%);
+
+  /* Ink & Borders */
+  --ink-strong: hsl(154 15% 12%);     /* #1A221E */
+  --ink-body: hsl(154 10% 26%);
+  --ink-muted: hsl(154 8% 43%);
+  --ink-on-dark: hsl(48 20% 95%);
+  --ink-on-primary: hsl(0 0% 100%);
+
+  --border-hairline: hsl(40 16% 88%);
+  --border-strong: hsl(40 14% 78%);
+  --border-dark: hsl(156 10% 28%);
+
+  /* Status */
+  --danger: hsl(4 66% 46%);
+  --danger-soft: hsl(4 82% 96%);
+  --danger-border: hsl(4 60% 84%);
+  --success: hsl(152 54% 32%);
+  --success-soft: hsl(152 46% 93%);
+
+  /* Typography */
+  --font-display: 'Fraunces', Georgia, serif;
+  --font-sans: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+
+  /* Radii */
+  --radius-xs: 6px;
+  --radius-sm: 10px;
+  --radius-md: 14px;
+  --radius-lg: 20px;
+  --radius-pill: 999px;
+
+  /* Elevation */
+  --shadow-xs: 0 1px 2px rgba(20, 30, 25, 0.05);
+  --shadow-sm: 0 3px 10px rgba(20, 30, 25, 0.06), 0 1px 2px rgba(20, 30, 25, 0.04);
+  --shadow-md: 0 10px 28px rgba(18, 28, 23, 0.10), 0 2px 6px rgba(18, 28, 23, 0.05);
+  --shadow-page: 0 18px 42px rgba(0, 0, 0, 0.42), 0 2px 8px rgba(0, 0, 0, 0.25);
+
+  /* Layout Dimensions */
+  --header-h: 58px;
+  --mobile-nav-h: 62px;
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --safe-top: env(safe-area-inset-top, 0px);
+
+  /* Transitions */
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100dvh;
+  max-width: 100%;
+  overflow: hidden;
+  background-color: var(--bg-paper);
+  color: var(--ink-strong);
+  font-family: var(--font-sans);
+  font-size: 15px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  touch-action: manipulation;
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  cursor: pointer;
+}
+
+svg {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.85;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.is-hidden {
+  display: none !important;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  border: 0;
+}

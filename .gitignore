@@ -1,0 +1,11 @@
+# Arquivos de configuração local ou temporários
+.DS_Store
+Thumbs.db
+*.log
+.env
+.env.*
+node_modules/
+dist/
+.firebase/
+firebase-debug.log
+firestore-debug.log

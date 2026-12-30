@@ -1,0 +1,20 @@
+{
+  "name": "Micael Alexander Nutricionista — Estudos",
+  "short_name": "NutriEstudos",
+  "description": "Biblioteca pessoal de estudos em Nutrição com leitor PDF horizontal, Google Drive e sincronização Firebase.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#FAF9F5",
+  "theme_color": "#1E5644",
+  "lang": "pt-BR",
+  "icons": [
+    {
+      "src": "./assets/icons/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
