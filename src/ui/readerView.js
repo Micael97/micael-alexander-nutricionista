@@ -561,42 +561,28 @@ export function createReaderView(container, callbacks) {
   function layoutReflowColumns({ alignEnd = false, keepSubPage = false } = {}) {
     if (displayMode !== 'reflow' || !reader?.hasDocument()) return;
 
-    const colWidth = Math.max(200, Math.floor(els.reflowScroller.clientWidth));
-    const colHeight = Math.max(180, Math.floor(els.reflowScroller.clientHeight));
-    const colGap = 32;
+    // Modo Texto responsivo em coluna única: 100% das linhas se encaixam na largura exata da tela
+    // em qualquer tamanho de fonte (14px-32px) sem cortar letras nas bordas!
+    els.reflowContent.style.width = '100%';
+    els.reflowContent.style.height = 'auto';
+    els.reflowContent.style.columnWidth = 'auto';
+    els.reflowContent.style.columnGap = '0px';
+    els.reflowContent.style.transform = 'none';
 
-    els.reflowContent.style.width = `${colWidth}px`;
-    els.reflowContent.style.height = `${colHeight}px`;
-    els.reflowContent.style.columnWidth = `${colWidth}px`;
-    els.reflowContent.style.columnGap = `${colGap}px`;
+    reflowColumnStride = 0;
+    reflowSubTotal = 1;
+    reflowSubPage = 0;
 
-    reflowColumnStride = colWidth + colGap;
-
-    const scrollW = els.reflowContent.scrollWidth;
-    reflowSubTotal = Math.max(1, Math.ceil((scrollW - 2) / reflowColumnStride));
-
-    if (alignEnd) {
-      reflowSubPage = reflowSubTotal - 1;
-    } else if (!keepSubPage) {
-      reflowSubPage = 0;
-    } else {
-      reflowSubPage = Math.min(reflowSubPage, reflowSubTotal - 1);
+    if (!keepSubPage) {
+      els.reflowScroller.scrollTop = alignEnd ? els.reflowScroller.scrollHeight : 0;
     }
 
     applyReflowSubPageTransform();
   }
 
   function applyReflowSubPageTransform() {
-    const offsetX = reflowSubPage * reflowColumnStride;
-    els.reflowContent.style.transform = `translateX(-${offsetX}px)`;
-
-    if (reflowSubTotal > 1) {
-      els.reflowSubpagePill.textContent = `Tela ${reflowSubPage + 1} / ${reflowSubTotal}`;
-      els.reflowSubpagePill.classList.remove('is-hidden');
-    } else {
-      els.reflowSubpagePill.classList.add('is-hidden');
-    }
-
+    els.reflowContent.style.transform = 'none';
+    els.reflowSubpagePill.classList.add('is-hidden');
     syncPaginationControls(reader.currentPage, reader.totalPages);
   }
 
@@ -1505,7 +1491,7 @@ export function createReaderView(container, callbacks) {
   els.stage.addEventListener('touchend', finishSwipe, { passive: true });
   els.stage.addEventListener('touchcancel', finishSwipe, { passive: true });
 
-  window.addEventListener('resize', () => {
+  const scheduleStageRefit = () => {
     if (!isActiveTab || !reader.hasDocument()) return;
     hideSelectionMenu();
     window.clearTimeout(resizeTimer);
@@ -1515,8 +1501,17 @@ export function createReaderView(container, callbacks) {
       } else {
         reader.handleResize();
       }
-    }, 150);
-  });
+    }, 90);
+  };
+
+  window.addEventListener('resize', scheduleStageRefit);
+
+  if (typeof ResizeObserver === 'function') {
+    const stageObserver = new ResizeObserver(() => {
+      scheduleStageRefit();
+    });
+    stageObserver.observe(els.stage);
+  }
 
   syncThemeButtons();
 

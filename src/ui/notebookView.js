@@ -75,6 +75,7 @@ export function createNotebookView(container, callbacks) {
   let selectedColor = 'all';
   let keyword = '';
   let sidebarOpenMobile = false;
+  let sidebarCollapsedDesktop = false;
   let foldersExpanded = true;
   let confirmingDeleteId = null;
   let confirmingDeleteNbId = null;
@@ -186,6 +187,8 @@ export function createNotebookView(container, callbacks) {
       `;
     }
 
+    const richMetaMap = state.richNoteMeta || {};
+
     return `<div class="notebook-list">${filtered
       .map((hl) => {
         const colorInfo = getColorInfo(hl.color);
@@ -195,6 +198,7 @@ export function createNotebookView(container, callbacks) {
         const isLocal = String(hl.fileId || '').startsWith('local_');
         const assignedNbId = hl.notebookId || '';
         const isConfirming = confirmingDeleteId === hl.id;
+        const richMeta = richMetaMap[hl.id] || null;
 
         const assignOptions = [
           `<option value="" ${!assignedNbId ? 'selected' : ''}>Sem aba (solta)</option>`,
@@ -205,13 +209,14 @@ export function createNotebookView(container, callbacks) {
         ].join('');
 
         return `
-          <article class="notebook-card notebook-card--${escapeHtml(colorInfo.id)}">
+          <article class="notebook-card notebook-card--${escapeHtml(colorInfo.id)} ${isManual ? 'notebook-card--manual' : ''}">
             <header class="notebook-card__header">
               <div class="notebook-card__source">
                 <span class="color-dot color-dot--${escapeHtml(colorInfo.id)}" aria-hidden="true"></span>
                 <span class="notebook-card__doc" title="${escapeHtml(docName)}">${highlightMatchText(docName, keyword)}</span>
               </div>
               <div class="notebook-card__badges">
+                ${richMeta?.hasInk ? '<span class="stage-tag stage-tag--cached">✏️ S-Pen</span>' : ''}
                 ${
                   isManual
                     ? '<span class="page-pill">Nota</span>'
@@ -221,17 +226,27 @@ export function createNotebookView(container, callbacks) {
               </div>
             </header>
 
-            <blockquote class="notebook-card__quote">
+            <blockquote class="notebook-card__quote" ${isManual ? `data-open-manual-id="${escapeHtml(hl.id)}" style="cursor:pointer;"` : ''}>
               ${isManual ? highlightMatchText(hl.selectedText, keyword) : `“${highlightMatchText(hl.selectedText, keyword)}”`}
             </blockquote>
 
             ${
               hl.note && hl.note.trim()
                 ? `
-              <div class="notebook-card__note">
+              <div class="notebook-card__note" ${isManual ? `data-open-manual-id="${escapeHtml(hl.id)}" style="cursor:pointer;"` : ''}>
                 <span class="notebook-card__note-label">${isManual ? 'Anotação' : 'Nota vinculada'}</span>
                 <p>${highlightMatchText(hl.note, keyword)}</p>
               </div>
+            `
+                : ''
+            }
+
+            ${
+              richMeta?.inkDataUrl
+                ? `
+              <button type="button" class="notebook-card__ink-preview" data-open-manual-id="${escapeHtml(hl.id)}" title="Abrir nota com escrita S-Pen">
+                <img src="${escapeHtml(richMeta.inkDataUrl)}" alt="Prévia da escrita S-Pen" loading="lazy" />
+              </button>
             `
                 : ''
             }
@@ -261,7 +276,7 @@ export function createNotebookView(container, callbacks) {
                   ${isConfirming ? 'Confirmar?' : 'Excluir'}
                 </button>
                 <button type="button" class="btn btn--ghost btn--sm" data-edit-hl-id="${escapeHtml(hl.id)}">
-                  ${hl.note && hl.note.trim() ? 'Editar' : '+ Nota'}
+                  ${isManual ? 'Abrir / Editar' : hl.note && hl.note.trim() ? 'Editar' : '+ Nota'}
                 </button>
                 ${
                   !isManual
@@ -422,17 +437,17 @@ export function createNotebookView(container, callbacks) {
     ].join('');
 
     container.innerHTML = `
-      <div class="sn-layout ${sidebarOpenMobile ? 'is-sidebar-open' : ''}">
+      <div class="sn-layout ${sidebarOpenMobile ? 'is-sidebar-open' : ''} ${sidebarCollapsedDesktop ? 'is-sidebar-collapsed' : ''}">
         <div class="sn-backdrop" id="sn-sidebar-backdrop" aria-hidden="true"></div>
 
-        <!-- Menu Lateral estilo Samsung Notes -->
+        <!-- Menu Lateral Slidebar estilo Samsung Notes (cores do tema do app) -->
         <aside class="sn-sidebar" id="sn-sidebar" aria-label="Pastas e abas do Caderno">
           <div class="sn-sidebar__top">
-            <button type="button" class="sn-icon-btn" id="btn-sn-close-sidebar" aria-label="Fechar menu lateral" title="Fechar menu">
+            <button type="button" class="sn-icon-btn" id="btn-sn-close-sidebar" aria-label="Recolher menu lateral" title="Recolher menu lateral">
               ${MENU_ICON_SVG}
             </button>
             <button type="button" class="sn-add-folder-pill" id="btn-create-notebook-sidebar">
-              + Nova aba
+              + Nova pasta
             </button>
           </div>
 
@@ -447,7 +462,7 @@ export function createNotebookView(container, callbacks) {
               <span class="sn-nav-icon">
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
               </span>
-              <span class="sn-nav-label">Sem aba</span>
+              <span class="sn-nav-label">Sem pasta</span>
               <span class="sn-nav-count">${unassignedCount}</span>
             </button>
 
@@ -470,7 +485,7 @@ export function createNotebookView(container, callbacks) {
               ${sidebarFoldersHtml}
               <button type="button" class="sn-nav-item sn-nav-item--create" id="btn-create-notebook-inline">
                 <span class="sn-nav-icon">+</span>
-                <span class="sn-nav-label">Criar nova aba de notas</span>
+                <span class="sn-nav-label">Criar nova pasta / aba</span>
               </button>
             </div>
           </nav>
@@ -488,7 +503,7 @@ export function createNotebookView(container, callbacks) {
         <div class="sn-main">
           <div class="sn-main__header">
             <div class="sn-main__title-row">
-              <button type="button" class="sn-menu-trigger" id="btn-sn-open-sidebar" aria-label="Abrir menu lateral de pastas e abas">
+              <button type="button" class="sn-menu-trigger" id="btn-sn-open-sidebar" aria-label="Abrir ou recolher menu lateral de pastas" title="Mostrar/ocultar menu lateral">
                 ${MENU_ICON_SVG}
               </button>
               <div class="sn-main__title-block">
@@ -506,7 +521,7 @@ export function createNotebookView(container, callbacks) {
                     : `<p class="sn-main__desc">${
                         selectedNotebookId === 'trash'
                           ? `${trashItems.length} ${trashItems.length === 1 ? 'item na lixeira' : 'itens na lixeira'}`
-                          : `${scopedItems.length} ${scopedItems.length === 1 ? 'item nesta aba' : 'itens nesta aba'}`
+                          : `${scopedItems.length} ${scopedItems.length === 1 ? 'item nesta pasta' : 'itens nesta pasta'}`
                       }</p>`
                 }
               </div>
@@ -524,15 +539,15 @@ export function createNotebookView(container, callbacks) {
                     ${
                       activeNotebook
                         ? `
-                          <button type="button" class="btn btn--ghost btn--sm" id="btn-edit-active-notebook">Editar aba</button>
+                          <button type="button" class="btn btn--ghost btn--sm" id="btn-edit-active-notebook">Editar pasta</button>
                           <button type="button" class="btn btn--danger-ghost btn--sm ${confirmingDeleteNbId === activeNotebook.id ? 'is-confirming' : ''}" id="btn-delete-active-notebook">
-                            ${confirmingDeleteNbId === activeNotebook.id ? 'Confirmar exclusão?' : 'Excluir aba'}
+                            ${confirmingDeleteNbId === activeNotebook.id ? 'Confirmar exclusão?' : 'Excluir pasta'}
                           </button>
                         `
-                        : `<button type="button" class="btn btn--secondary btn--sm" id="btn-create-notebook">+ Nova aba</button>`
+                        : `<button type="button" class="btn btn--secondary btn--sm" id="btn-create-notebook">+ Nova pasta</button>`
                     }
                     <button type="button" class="btn btn--primary btn--sm" id="btn-add-manual-note">
-                      + Nova nota
+                      + Criar nota
                     </button>
                   `
               }
@@ -542,8 +557,8 @@ export function createNotebookView(container, callbacks) {
           ${
             selectedNotebookId !== 'trash'
               ? `
-            <!-- Sub-abas dentro de cada aba: Tudo | Notas | Grifos -->
-            <div class="sn-inner-tabs" role="tablist" aria-label="Tipo de conteúdo dentro desta aba">
+            <!-- Sub-abas dentro de cada pasta: Tudo | Notas | Grifos -->
+            <div class="sn-inner-tabs" role="tablist" aria-label="Tipo de conteúdo dentro desta pasta">
               <button type="button" class="sn-inner-tab ${innerSubTab === 'all' ? 'is-active' : ''}" data-inner-tab="all">
                 Tudo <span>${scopedItems.length}</span>
               </button>
@@ -562,9 +577,9 @@ export function createNotebookView(container, callbacks) {
                   <input
                     type="search"
                     id="filter-notebook-query"
-                    placeholder="Buscar nesta aba..."
+                    placeholder="Buscar nesta pasta..."
                     value="${escapeHtml(keyword)}"
-                    aria-label="Buscar por palavra-chave nesta aba"
+                    aria-label="Buscar por palavra-chave nesta pasta"
                   />
                 </div>
 
@@ -640,16 +655,30 @@ export function createNotebookView(container, callbacks) {
         });
       });
 
+      rootEl.querySelectorAll('[data-open-manual-id]').forEach((el) => {
+        el.addEventListener('click', () => {
+          const id = el.getAttribute('data-open-manual-id');
+          const target = allHighlights.find((h) => h.id === id);
+          if (target) {
+            callbacks.onEditManualNote?.(target);
+          }
+        });
+      });
+
       rootEl.querySelectorAll('[data-edit-hl-id]').forEach((btn) => {
         btn.addEventListener('click', () => {
           const id = btn.getAttribute('data-edit-hl-id');
           const target = allHighlights.find((h) => h.id === id);
-          if (target) {
-            callbacks.onEditHighlight?.(target, {
-              id: target.fileId,
-              name: resolveDocName(target.fileId, state),
-            });
+          if (!target) return;
+          const isManual = target.entryType === 'manual' || target.fileId === '__manual__';
+          if (isManual && callbacks.onEditManualNote) {
+            callbacks.onEditManualNote(target);
+            return;
           }
+          callbacks.onEditHighlight?.(target, {
+            id: target.fileId,
+            name: resolveDocName(target.fileId, state),
+          });
         });
       });
 
@@ -683,18 +712,38 @@ export function createNotebookView(container, callbacks) {
       });
     }
 
-    // Sidebar open / close
+    // Slidebar open / close (funciona tanto no celular quanto no tablet/PC!)
+    const isDesktopViewport = () => window.matchMedia('(min-width: 860px)').matches;
+    const layoutEl = container.querySelector('.sn-layout');
+
     const closeSidebar = () => {
-      sidebarOpenMobile = false;
-      container.querySelector('.sn-layout')?.classList.remove('is-sidebar-open');
+      if (isDesktopViewport()) {
+        sidebarCollapsedDesktop = true;
+        layoutEl?.classList.add('is-sidebar-collapsed');
+      } else {
+        sidebarOpenMobile = false;
+        layoutEl?.classList.remove('is-sidebar-open');
+      }
     };
 
-    container.querySelector('#btn-sn-open-sidebar')?.addEventListener('click', () => {
-      sidebarOpenMobile = !sidebarOpenMobile;
-      container.querySelector('.sn-layout')?.classList.toggle('is-sidebar-open', sidebarOpenMobile);
-    });
+    const toggleSidebar = () => {
+      if (isDesktopViewport()) {
+        sidebarCollapsedDesktop = !sidebarCollapsedDesktop;
+        layoutEl?.classList.toggle('is-sidebar-collapsed', sidebarCollapsedDesktop);
+      } else {
+        sidebarOpenMobile = !sidebarOpenMobile;
+        layoutEl?.classList.toggle('is-sidebar-open', sidebarOpenMobile);
+      }
+    };
+
+    const closeMobileDrawerOnly = () => {
+      sidebarOpenMobile = false;
+      layoutEl?.classList.remove('is-sidebar-open');
+    };
+
+    container.querySelector('#btn-sn-open-sidebar')?.addEventListener('click', toggleSidebar);
     container.querySelector('#btn-sn-close-sidebar')?.addEventListener('click', closeSidebar);
-    container.querySelector('#sn-sidebar-backdrop')?.addEventListener('click', closeSidebar);
+    container.querySelector('#sn-sidebar-backdrop')?.addEventListener('click', closeMobileDrawerOnly);
 
     container.querySelector('#btn-sn-toggle-folders')?.addEventListener('click', () => {
       foldersExpanded = !foldersExpanded;
@@ -755,7 +804,7 @@ export function createNotebookView(container, callbacks) {
 
     // Criar / editar aba e nova nota
     const handleCreateNb = () => {
-      closeSidebar();
+      closeMobileDrawerOnly();
       callbacks.onCreateNotebook?.();
     };
     container.querySelector('#btn-create-notebook')?.addEventListener('click', handleCreateNb);
@@ -775,7 +824,7 @@ export function createNotebookView(container, callbacks) {
     });
 
     container.querySelector('#btn-sn-open-settings')?.addEventListener('click', () => {
-      closeSidebar();
+      closeMobileDrawerOnly();
       callbacks.onOpenSetup?.();
     });
 

@@ -50,15 +50,18 @@ function buildSwatchesHtml(selectedColor) {
  */
 export function openHighlightModal(
   modalRoot,
-  { mode, highlight, draft, notebooks = [], onSave, onDelete }
+  { mode, highlight, draft, notebooks = [], onSave, onDelete, onCreateNotebook }
 ) {
   const isEdit = mode === 'edit' && Boolean(highlight);
   const isManual =
     mode === 'manual' ||
     (isEdit && (highlight.entryType === 'manual' || highlight.fileId === '__manual__'));
 
+  const notebookList = Array.isArray(notebooks) ? [...notebooks] : [];
   let selectedColor = (isEdit ? highlight.color : draft?.color) || (isManual ? 'green' : 'yellow');
   let selectedNotebookId = (isEdit ? highlight.notebookId : draft?.notebookId) || '';
+  let newNbColor = selectedColor || 'green';
+  let creatingNb = false;
   const quotedText = isEdit ? highlight.selectedText || '' : draft?.selectedText || '';
   const initialNote = isEdit ? highlight.note || '' : draft?.initialNote || '';
   const pageNumber = isEdit ? highlight.pageNumber : draft?.pageNumber || 1;
@@ -66,13 +69,14 @@ export function openHighlightModal(
   let confirmingDelete = false;
   let saving = false;
 
-  const notebookOptionsHtml = [
-    `<option value="" ${!selectedNotebookId ? 'selected' : ''}>Sem caderno (Geral)</option>`,
-    ...notebooks.map(
-      (nb) =>
-        `<option value="${escapeHtml(nb.id)}" ${selectedNotebookId === nb.id ? 'selected' : ''}>${escapeHtml(nb.name)}</option>`
-    ),
-  ].join('');
+  const buildNotebookOptions = () =>
+    [
+      `<option value="" ${!selectedNotebookId ? 'selected' : ''}>Sem caderno (Geral)</option>`,
+      ...notebookList.map(
+        (nb) =>
+          `<option value="${escapeHtml(nb.id)}" ${selectedNotebookId === nb.id ? 'selected' : ''}>${escapeHtml(nb.name)}</option>`
+      ),
+    ].join('');
 
   const modalTitle = isManual
     ? isEdit
@@ -124,14 +128,66 @@ export function openHighlightModal(
           }
 
           <div class="form-group">
-            <label for="select-hl-notebook">Caderno</label>
+            <div class="form-label-row">
+              <label for="select-hl-notebook">Caderno / Aba</label>
+              ${
+                onCreateNotebook
+                  ? `<button type="button" class="btn-inline-link" id="btn-toggle-inline-nb">+ Criar caderno</button>`
+                  : ''
+              }
+            </div>
             <select id="select-hl-notebook" class="form-control">
-              ${notebookOptionsHtml}
+              ${buildNotebookOptions()}
             </select>
+            <p class="form-hint is-hidden" id="hl-nb-linked-hint" style="color: var(--primary); font-weight: 600;"></p>
+
+            ${
+              onCreateNotebook
+                ? `
+              <div class="inline-nb-creator is-hidden" id="inline-nb-creator">
+                <div class="inline-nb-creator__head">
+                  <strong>Novo caderno + cor vinculada</strong>
+                  <button type="button" class="btn-inline-link" id="btn-cancel-inline-nb">Fechar</button>
+                </div>
+                <input
+                  type="text"
+                  id="input-inline-nb-name"
+                  class="form-control"
+                  maxlength="100"
+                  placeholder="Ex.: Patologia, Bioquímica, Nutrição Clínica..."
+                />
+                <div class="color-swatch-row color-swatch-row--compact" role="group" aria-label="Cor do novo caderno">
+                  ${HIGHLIGHT_COLORS.map(
+                    (c) => `
+                      <button
+                        type="button"
+                        class="color-swatch-btn color-swatch-btn--${c.id} ${c.id === newNbColor ? 'is-selected' : ''}"
+                        data-inline-nb-color="${c.id}"
+                        aria-pressed="${c.id === newNbColor ? 'true' : 'false'}"
+                      >
+                        <span class="color-dot color-dot--${c.id}" aria-hidden="true"></span>
+                        <span>${escapeHtml(c.label)}</span>
+                      </button>
+                    `
+                  ).join('')}
+                </div>
+                <div class="inline-nb-creator__footer">
+                  <label class="notebook-toggle" style="font-size: 0.78rem;">
+                    <input type="checkbox" id="chk-inline-nb-sync-color" checked />
+                    <span>Aplicar esta cor ao grifo</span>
+                  </label>
+                  <button type="button" class="btn btn--primary btn--sm" id="btn-confirm-inline-nb">
+                    Criar e vincular
+                  </button>
+                </div>
+              </div>
+            `
+                : ''
+            }
           </div>
 
           <div class="form-group">
-            <label>Cor</label>
+            <label>Cor do grifo</label>
             <div class="color-swatch-row" role="group" aria-label="Escolher cor">
               ${buildSwatchesHtml(selectedColor)}
             </div>
@@ -176,42 +232,152 @@ export function openHighlightModal(
   };
 
   const onEsc = (e) => {
-    if (e.key === 'Escape' && !saving) close();
+    if (e.key === 'Escape' && !saving && !creatingNb) close();
   };
   window.addEventListener('keydown', onEsc);
 
   const quotePreview = modalRoot.querySelector('#hl-quote-preview');
   const titleInput = modalRoot.querySelector('#input-manual-title');
   const notebookSelect = modalRoot.querySelector('#select-hl-notebook');
+  const nbLinkedHint = modalRoot.querySelector('#hl-nb-linked-hint');
+  const inlineNbBox = modalRoot.querySelector('#inline-nb-creator');
+  const btnToggleInlineNb = modalRoot.querySelector('#btn-toggle-inline-nb');
+  const btnCancelInlineNb = modalRoot.querySelector('#btn-cancel-inline-nb');
+  const inputInlineNbName = modalRoot.querySelector('#input-inline-nb-name');
+  const chkInlineSyncColor = modalRoot.querySelector('#chk-inline-nb-sync-color');
+  const btnConfirmInlineNb = modalRoot.querySelector('#btn-confirm-inline-nb');
   const meaningEl = modalRoot.querySelector('#hl-color-meaning');
   const noteInput = modalRoot.querySelector('#input-hl-note');
   const errorBox = modalRoot.querySelector('#hl-modal-error');
   const saveBtn = modalRoot.querySelector('#btn-save-hl');
   const deleteBtn = modalRoot.querySelector('#btn-delete-hl');
 
+  const applySelectedHighlightColor = (nextColor) => {
+    if (!nextColor) return;
+    selectedColor = nextColor;
+    modalRoot.querySelectorAll('[data-color-choice]').forEach((b) => {
+      const active = b.getAttribute('data-color-choice') === nextColor;
+      b.classList.toggle('is-selected', active);
+      b.setAttribute('aria-pressed', String(active));
+    });
+    if (quotePreview) {
+      quotePreview.className = `hl-quote-preview hl-quote-preview--${nextColor}`;
+    }
+    if (meaningEl) {
+      meaningEl.textContent = getHighlightColorMeta(nextColor).meaning;
+    }
+  };
+
   modalRoot.querySelector('#btn-close-hl-modal')?.addEventListener('click', close);
   modalRoot.querySelector('#btn-cancel-hl')?.addEventListener('click', close);
   modalRoot.querySelector('#hl-modal-backdrop')?.addEventListener('click', (e) => {
-    if (e.target.id === 'hl-modal-backdrop' && !saving) close();
+    if (e.target.id === 'hl-modal-backdrop' && !saving && !creatingNb) close();
   });
 
   notebookSelect?.addEventListener('change', (e) => {
     selectedNotebookId = e.target.value;
+    const picked = notebookList.find((n) => n.id === selectedNotebookId);
+    if (picked?.color && !isEdit) {
+      applySelectedHighlightColor(picked.color);
+    }
+  });
+
+  // Criador inline de caderno + cor dentro do modal de Grifar e Vincular Nota
+  btnToggleInlineNb?.addEventListener('click', () => {
+    if (!inlineNbBox) return;
+    const opening = inlineNbBox.classList.contains('is-hidden');
+    inlineNbBox.classList.toggle('is-hidden', !opening);
+    if (opening) {
+      newNbColor = selectedColor || 'green';
+      modalRoot.querySelectorAll('[data-inline-nb-color]').forEach((b) => {
+        const active = b.getAttribute('data-inline-nb-color') === newNbColor;
+        b.classList.toggle('is-selected', active);
+        b.setAttribute('aria-pressed', String(active));
+      });
+      window.setTimeout(() => inputInlineNbName?.focus(), 30);
+    }
+  });
+
+  btnCancelInlineNb?.addEventListener('click', () => {
+    inlineNbBox?.classList.add('is-hidden');
+  });
+
+  modalRoot.querySelectorAll('[data-inline-nb-color]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      newNbColor = btn.getAttribute('data-inline-nb-color') || 'green';
+      modalRoot.querySelectorAll('[data-inline-nb-color]').forEach((b) => {
+        const active = b.getAttribute('data-inline-nb-color') === newNbColor;
+        b.classList.toggle('is-selected', active);
+        b.setAttribute('aria-pressed', String(active));
+      });
+    });
+  });
+
+  const handleConfirmInlineNotebook = async () => {
+    if (creatingNb || !onCreateNotebook) return;
+    const cleanName = inputInlineNbName?.value?.trim() || '';
+    if (!cleanName) {
+      errorBox.textContent = 'Digite o nome do novo caderno antes de vincular.';
+      errorBox.classList.remove('is-hidden');
+      inputInlineNbName?.focus();
+      return;
+    }
+
+    creatingNb = true;
+    errorBox.classList.add('is-hidden');
+    if (btnConfirmInlineNb) {
+      btnConfirmInlineNb.disabled = true;
+      btnConfirmInlineNb.textContent = 'Criando...';
+    }
+
+    try {
+      const created = await onCreateNotebook({
+        name: cleanName,
+        description: '',
+        color: newNbColor,
+      });
+
+      if (created?.id) {
+        notebookList.push(created);
+        selectedNotebookId = created.id;
+        if (notebookSelect) {
+          notebookSelect.innerHTML = buildNotebookOptions();
+          notebookSelect.value = created.id;
+        }
+        if (chkInlineSyncColor?.checked) {
+          applySelectedHighlightColor(created.color || newNbColor);
+        }
+        if (nbLinkedHint) {
+          nbLinkedHint.textContent = `Caderno "${created.name}" criado e vinculado (${getHighlightColorMeta(created.color || newNbColor).label}).`;
+          nbLinkedHint.classList.remove('is-hidden');
+        }
+      }
+
+      if (inputInlineNbName) inputInlineNbName.value = '';
+      inlineNbBox?.classList.add('is-hidden');
+    } catch (err) {
+      errorBox.textContent = err?.message || 'Não foi possível criar o caderno.';
+      errorBox.classList.remove('is-hidden');
+    } finally {
+      creatingNb = false;
+      if (btnConfirmInlineNb) {
+        btnConfirmInlineNb.disabled = false;
+        btnConfirmInlineNb.textContent = 'Criar e vincular';
+      }
+    }
+  };
+
+  btnConfirmInlineNb?.addEventListener('click', handleConfirmInlineNotebook);
+  inputInlineNbName?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      handleConfirmInlineNotebook();
+    }
   });
 
   modalRoot.querySelectorAll('[data-color-choice]').forEach((btn) => {
     btn.addEventListener('click', () => {
-      const nextColor = btn.getAttribute('data-color-choice');
-      selectedColor = nextColor;
-      modalRoot.querySelectorAll('[data-color-choice]').forEach((b) => {
-        const active = b.getAttribute('data-color-choice') === nextColor;
-        b.classList.toggle('is-selected', active);
-        b.setAttribute('aria-pressed', String(active));
-      });
-      if (quotePreview) {
-        quotePreview.className = `hl-quote-preview hl-quote-preview--${nextColor}`;
-      }
-      meaningEl.textContent = getHighlightColorMeta(nextColor).meaning;
+      applySelectedHighlightColor(btn.getAttribute('data-color-choice'));
     });
   });
 
@@ -242,7 +408,7 @@ export function openHighlightModal(
 
   modalRoot.querySelector('#form-highlight-editor')?.addEventListener('submit', async (e) => {
     e.preventDefault();
-    if (saving) return;
+    if (saving || creatingNb) return;
 
     const nextSelectedText = isManual ? titleInput?.value?.trim() || '' : undefined;
     if (isManual && !nextSelectedText) {

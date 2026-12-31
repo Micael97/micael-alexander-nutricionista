@@ -232,26 +232,30 @@ export class LazyPdfReader {
     return textContent;
   }
 
-  getLayoutKey() {
+  getAvailableBox() {
     const rect = this.stageEl.getBoundingClientRect();
-    const pad = rect.width < 640 ? 8 : 24;
-    const w = Math.max(240, Math.floor(rect.width - pad));
-    const h = Math.max(240, Math.floor(rect.height - pad));
+    const isDesktop = rect.width >= 760;
+    const padX = isDesktop ? (this.fitMode === 'page' ? 116 : 32) : 10;
+    const padY = isDesktop ? 22 : 10;
+    return {
+      availW: Math.max(220, Math.floor(rect.width - padX)),
+      availH: Math.max(220, Math.floor(rect.height - padY)),
+    };
+  }
+
+  getLayoutKey() {
+    const { availW, availH } = this.getAvailableBox();
     const dpr = Math.min(window.devicePixelRatio || 1, MAX_DPR).toFixed(2);
-    return `${this.fitMode}:${this.zoomFactor.toFixed(2)}:${w}x${h}@${dpr}`;
+    return `${this.fitMode}:${this.zoomFactor.toFixed(2)}:${availW}x${availH}@${dpr}`;
   }
 
   computeScale(baseViewport) {
-    const rect = this.stageEl.getBoundingClientRect();
-    const pad = rect.width < 640 ? 8 : 24;
-    const availW = Math.max(240, rect.width - pad);
-    const availH = Math.max(240, rect.height - pad);
-
-    const scaleX = availW / baseViewport.width;
-    const scaleY = availH / baseViewport.height;
+    const { availW, availH } = this.getAvailableBox();
+    const scaleX = availW / Math.max(1, baseViewport.width);
+    const scaleY = availH / Math.max(1, baseViewport.height);
 
     const baseScale = this.fitMode === 'width' ? scaleX : Math.min(scaleX, scaleY);
-    return Math.max(0.25, Math.min(4.5, baseScale * this.zoomFactor));
+    return Math.max(0.2, Math.min(4.5, baseScale * this.zoomFactor));
   }
 
   async goToPage(pageNumber, { force = false } = {}) {
@@ -357,6 +361,11 @@ export class LazyPdfReader {
     this.canvas.style.width = `${entry.cssWidth}px`;
     this.canvas.style.height = `${entry.cssHeight}px`;
 
+    if (this.canvas.parentElement) {
+      this.canvas.parentElement.style.width = `${entry.cssWidth}px`;
+      this.canvas.parentElement.style.height = `${entry.cssHeight}px`;
+    }
+
     this.ctx.save();
     this.ctx.fillStyle = '#ffffff';
     this.ctx.fillRect(0, 0, this.canvas.width, this.canvas.height);
@@ -458,7 +467,15 @@ export class LazyPdfReader {
       }
 
       frag.appendChild(span);
-      spanRecords.push({ span, rawText: item.str });
+      spanRecords.push({
+        span,
+        rawText: item.str,
+        top,
+        left,
+        right: left + targetWidth,
+        fh: fontHeight,
+        hasEOL: Boolean(item.hasEOL),
+      });
       prevGeom = {
         top,
         left,
@@ -489,13 +506,19 @@ export class LazyPdfReader {
 
     if (this.currentHighlights.length === 0) return;
 
-    // Constrói índice contínuo de caracteres mapeando cada span
+    // Constrói índice contínuo de caracteres usando a MESMA geometria de espaço da seleção
     let joined = '';
     const segments = [];
     for (let i = 0; i < this.renderedTextSpans.length; i++) {
       const rec = this.renderedTextSpans[i];
-      if (i > 0 && joined.length > 0 && !joined.endsWith(' ') && !rec.rawText.startsWith(' ')) {
-        joined += ' ';
+      const prev = this.renderedTextSpans[i - 1];
+      if (prev && joined.length > 0 && !joined.endsWith(' ') && !rec.rawText.startsWith(' ')) {
+        const lineChanged = Math.abs((rec.top || 0) - (prev.top || 0)) > Math.max(3, (rec.fh || 12) * 0.42);
+        const horizontalGap = (rec.left || 0) - (prev.right || 0);
+        const hasWordGap = horizontalGap > (rec.fh || 12) * 0.12;
+        if (lineChanged || hasWordGap || prev.hasEOL) {
+          joined += ' ';
+        }
       }
       const start = joined.length;
       joined += rec.rawText;
@@ -604,8 +627,8 @@ export class LazyPdfReader {
 
     return {
       canvas: offscreen,
-      cssWidth: Math.round(cssViewport.width),
-      cssHeight: Math.round(cssViewport.height),
+      cssWidth: Math.max(1, Math.floor(cssViewport.width)),
+      cssHeight: Math.max(1, Math.floor(cssViewport.height)),
       cssViewport,
       key: layoutKey,
     };

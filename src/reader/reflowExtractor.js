@@ -84,7 +84,7 @@ export function extractReflowBlocks(textContent) {
           const prevEnd = prev.x + prev.width;
           const gap = cur.x - prevEnd;
           const needsSpace =
-            gap > cur.fontHeight * 0.16 &&
+            (gap > cur.fontHeight * 0.11 || prev.hasEOL) &&
             !lineText.endsWith(' ') &&
             !cur.str.startsWith(' ');
           if (needsSpace) lineText += ' ';
@@ -232,9 +232,23 @@ export function extractSelectionWithContext(containerEl, range, contextWindow = 
   };
 }
 
+function buildCompactIndexMap(str) {
+  let compact = '';
+  const map = [];
+  for (let i = 0; i < str.length; i++) {
+    const ch = str[i];
+    if (/\s|\u00AD/.test(ch)) continue;
+    // Ignora hífen seguido de espaço (quebra de linha hifenizada)
+    if (ch === '-' && /\s/.test(str[i + 1] || '')) continue;
+    compact += ch.toLowerCase();
+    map.push(i);
+  }
+  return { compact, map };
+}
+
 /**
  * Encontra a melhor posição [start, end) de um grifo em `text`, usando `contextBefore`/`contextAfter`
- * para desambiguar ocorrências repetidas na mesma página.
+ * para desambiguar ocorrências repetidas na mesma página, com fallback tolerante a espaços/hifens do PDF.
  */
 export function findHighlightSpan(text, highlight) {
   const needle = normalizeWhitespace(highlight?.selectedText || '');
@@ -243,13 +257,30 @@ export function findHighlightSpan(text, highlight) {
   const hayLower = text.toLowerCase();
   const needleLower = needle.toLowerCase();
 
-  const matches = [];
+  let matches = [];
   let searchFrom = 0;
   while (searchFrom < hayLower.length) {
     const idx = hayLower.indexOf(needleLower, searchFrom);
     if (idx === -1) break;
     matches.push({ start: idx, end: idx + needleLower.length });
     searchFrom = idx + 1;
+  }
+
+  // Fallback tolerante quando o PDF dividiu palavras em múltiplos spans ou hifenizou linhas
+  if (matches.length === 0) {
+    const hayCompact = buildCompactIndexMap(text);
+    const needleCompact = buildCompactIndexMap(needle).compact;
+    if (needleCompact.length >= 2) {
+      let from = 0;
+      while (from < hayCompact.compact.length) {
+        const cIdx = hayCompact.compact.indexOf(needleCompact, from);
+        if (cIdx === -1) break;
+        const origStart = hayCompact.map[cIdx];
+        const origEnd = hayCompact.map[cIdx + needleCompact.length - 1] + 1;
+        matches.push({ start: origStart, end: origEnd });
+        from = cIdx + 1;
+      }
+    }
   }
 
   if (matches.length === 0) return null;

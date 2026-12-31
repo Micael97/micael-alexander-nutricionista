@@ -69,6 +69,13 @@ import {
   openNotebookEditorModal,
   openDocumentTagsModal,
 } from './ui/highlightModal.js';
+import { openNoteStudioModal } from './ui/noteStudio.js';
+import {
+  loadRichNote,
+  saveRichNote,
+  deleteRichNote,
+  listRichNoteMeta,
+} from './services/richNoteStorage.js';
 
 const LOCAL_PROGRESS_KEY = 'man_local_progress_v1';
 const LOCAL_HIGHLIGHTS_KEY = 'man_local_highlights_v1';
@@ -88,6 +95,7 @@ const state = {
   localSessionFiles: [],
   cachedPdfIds: new Set(),
   coversMap: {},
+  richNoteMeta: {},
   indexedDocs: {},
   indexingState: null, // { fileId, currentPage, totalPages, percent, stage }
   loadingFiles: false,
@@ -347,6 +355,7 @@ function buildViewState() {
     highlights: getAllHighlights(),
     notebooks: getAllNotebooks(),
     trashItems: state.localTrash,
+    richNoteMeta: state.richNoteMeta,
   };
 }
 
@@ -850,36 +859,7 @@ async function persistNewHighlight(draft, { color, note = '', notebookId = '', s
   const nowSec = Math.floor(Date.now() / 1000);
   const id = generateHighlightId();
 
-  if (state.user && !isLocalFile) {
-    try {
-      await createHighlight(state.user.uid, {
-        id,
-        fileId: effectiveFileId,
-        pageNumber: entryType === 'manual' ? 1 : draft.pageNumber,
-        selectedText: effectiveText,
-        contextBefore: draft.contextBefore || '',
-        contextAfter: draft.contextAfter || '',
-        color,
-        note,
-        notebookId,
-        entryType,
-      });
-      showToast(
-        entryType === 'manual'
-          ? 'Nota adicionada ao caderno no Firestore.'
-          : note?.trim()
-            ? 'Grifo e nota salvos no Firestore.'
-            : 'Grifo sincronizado no Firestore.',
-        'success'
-      );
-      return;
-    } catch (err) {
-      if (!isPermissionDeniedError(err)) throw err;
-      notifyFirestoreRulesUpdateNeeded();
-    }
-  }
-
-  const localItem = {
+  const itemRecord = {
     id,
     fileId: effectiveFileId,
     pageNumber: entryType === 'manual' ? 1 : draft.pageNumber || 1,
@@ -893,28 +873,51 @@ async function persistNewHighlight(draft, { color, note = '', notebookId = '', s
     createdAt: { seconds: nowSec },
     updatedAt: { seconds: nowSec },
   };
-  state.localHighlights = [localItem, ...state.localHighlights];
-  saveLocalHighlights(state.localHighlights);
-  renderAllViews();
-  showToast(entryType === 'manual' ? 'Nota salva no caderno.' : 'Grifo salvo localmente.', 'success');
-}
 
-async function persistUpdateHighlight(highlight, { color, note, notebookId, selectedText }) {
-  const isLocal = state.localHighlights.some((h) => h.id === highlight.id);
-
-  if (state.user && !isLocal) {
+  if (state.user && !isLocalFile) {
     try {
-      await updateHighlight(state.user.uid, highlight.id, { color, note, notebookId, selectedText });
-      showToast('Alterações salvas no Firestore.', 'success');
-      return;
+      await createHighlight(state.user.uid, {
+        id,
+        fileId: effectiveFileId,
+        pageNumber: itemRecord.pageNumber,
+        selectedText: effectiveText,
+        contextBefore: itemRecord.contextBefore,
+        contextAfter: itemRecord.contextAfter,
+        color: itemRecord.color,
+        note: itemRecord.note,
+        notebookId: itemRecord.notebookId,
+        entryType,
+      });
+      // Atualização otimista imediata para marcar o PDF no mesmo instante sem esperar round-trip do snapshot
+      if (!state.cloudHighlights.some((h) => h.id === id)) {
+        state.cloudHighlights = [itemRecord, ...state.cloudHighlights];
+      }
+      renderAllViews();
+      showToast(
+        entryType === 'manual'
+          ? 'Nota adicionada ao caderno no Firestore.'
+          : note?.trim()
+            ? 'Grifo e nota salvos no Firestore.'
+            : 'Grifo sincronizado no Firestore.',
+        'success'
+      );
+      return id;
     } catch (err) {
       if (!isPermissionDeniedError(err)) throw err;
       notifyFirestoreRulesUpdateNeeded();
     }
   }
 
+  state.localHighlights = [itemRecord, ...state.localHighlights];
+  saveLocalHighlights(state.localHighlights);
+  renderAllViews();
+  showToast(entryType === 'manual' ? 'Nota salva no caderno.' : 'Grifo salvo localmente.', 'success');
+  return id;
+}
+
+async function persistUpdateHighlight(highlight, { color, note, notebookId, selectedText }) {
+  const isLocal = state.localHighlights.some((h) => h.id === highlight.id);
   const nowSec = Math.floor(Date.now() / 1000);
-  const existsLocal = state.localHighlights.some((h) => h.id === highlight.id);
   const updated = {
     ...highlight,
     ...(color !== undefined ? { color } : {}),
@@ -924,6 +927,20 @@ async function persistUpdateHighlight(highlight, { color, note, notebookId, sele
     updatedAt: { seconds: nowSec },
   };
 
+  if (state.user && !isLocal) {
+    try {
+      await updateHighlight(state.user.uid, highlight.id, { color, note, notebookId, selectedText });
+      state.cloudHighlights = state.cloudHighlights.map((h) => (h.id === highlight.id ? updated : h));
+      renderAllViews();
+      showToast('Alterações salvas no Firestore.', 'success');
+      return highlight.id;
+    } catch (err) {
+      if (!isPermissionDeniedError(err)) throw err;
+      notifyFirestoreRulesUpdateNeeded();
+    }
+  }
+
+  const existsLocal = state.localHighlights.some((h) => h.id === highlight.id);
   if (existsLocal) {
     state.localHighlights = state.localHighlights.map((h) => (h.id === highlight.id ? updated : h));
   } else {
@@ -932,6 +949,7 @@ async function persistUpdateHighlight(highlight, { color, note, notebookId, sele
   saveLocalHighlights(state.localHighlights);
   renderAllViews();
   showToast('Item atualizado.', 'success');
+  return highlight.id;
 }
 
 async function persistDeleteHighlight(highlightId) {
@@ -950,6 +968,7 @@ async function persistDeleteHighlight(highlightId) {
 
   if (state.user && isCloud) {
     await deleteHighlight(state.user.uid, highlightId);
+    state.cloudHighlights = state.cloudHighlights.filter((h) => h.id !== highlightId);
   }
   if (isLocal) {
     state.localHighlights = state.localHighlights.filter((h) => h.id !== highlightId);
@@ -962,7 +981,7 @@ async function persistDeleteHighlight(highlightId) {
 async function handleRestoreFromTrash(trashItem) {
   if (!trashItem) return;
   const isManual = trashItem.entryType === 'manual' || trashItem.fileId === '__manual__';
-  await persistNewHighlight(
+  const newId = await persistNewHighlight(
     {
       fileId: trashItem.fileId || '__manual__',
       pageNumber: trashItem.pageNumber || 1,
@@ -978,6 +997,16 @@ async function handleRestoreFromTrash(trashItem) {
       entryType: isManual ? 'manual' : 'highlight',
     }
   );
+
+  // Preserva conteúdo rico/S-Pen se a nota restaurada tinha dados no IndexedDB
+  if (isManual && newId && trashItem.id && trashItem.id !== newId) {
+    const oldRich = await loadRichNote(trashItem.id);
+    if (oldRich) {
+      await saveRichNote(newId, oldRich);
+      state.richNoteMeta = await listRichNoteMeta();
+    }
+  }
+
   state.localTrash = state.localTrash.filter((t) => t.id !== trashItem.id);
   saveLocalTrash(state.localTrash);
   renderAllViews();
@@ -987,34 +1016,34 @@ async function handleRestoreFromTrash(trashItem) {
 function handlePermanentDeleteTrash(trashId) {
   state.localTrash = state.localTrash.filter((t) => t.id !== trashId);
   saveLocalTrash(state.localTrash);
-  renderAllViews();
+  deleteRichNote(trashId)
+    .then(() => listRichNoteMeta())
+    .then((meta) => {
+      state.richNoteMeta = meta || {};
+      renderAllViews();
+    })
+    .catch(() => renderAllViews());
   showToast('Item excluído permanentemente.', 'info');
 }
 
 function handleEmptyTrash() {
+  const idsToDelete = state.localTrash.map((t) => t.id);
   state.localTrash = [];
   saveLocalTrash([]);
-  renderAllViews();
+  Promise.all(idsToDelete.map((id) => deleteRichNote(id)))
+    .then(() => listRichNoteMeta())
+    .then((meta) => {
+      state.richNoteMeta = meta || {};
+      renderAllViews();
+    })
+    .catch(() => renderAllViews());
   showToast('Lixeira esvaziada.', 'info');
 }
 
-async function persistCreateNotebook({ name, description, color }) {
+async function persistCreateNotebook({ name, description = '', color = 'green' }, { selectInNotebookView = true } = {}) {
   const id = generateNotebookId();
   const nowSec = Math.floor(Date.now() / 1000);
-
-  if (state.user) {
-    try {
-      await createNotebook(state.user.uid, { id, name, description, color });
-      notebookView.selectNotebook(id);
-      showToast(`Caderno "${name}" criado no Firestore.`, 'success');
-      return;
-    } catch (err) {
-      if (!isPermissionDeniedError(err)) throw err;
-      notifyFirestoreRulesUpdateNeeded();
-    }
-  }
-
-  const localNb = {
+  const createdNb = {
     id,
     name,
     description: description || '',
@@ -1022,11 +1051,29 @@ async function persistCreateNotebook({ name, description, color }) {
     createdAt: { seconds: nowSec },
     updatedAt: { seconds: nowSec },
   };
-  state.localNotebooks = [localNb, ...state.localNotebooks];
+
+  if (state.user) {
+    try {
+      await createNotebook(state.user.uid, { id, name, description, color });
+      if (!state.cloudNotebooks.some((n) => n.id === id)) {
+        state.cloudNotebooks = [createdNb, ...state.cloudNotebooks];
+      }
+      if (selectInNotebookView) notebookView.selectNotebook(id);
+      renderAllViews();
+      showToast(`Pasta/caderno "${name}" criado no Firestore.`, 'success');
+      return createdNb;
+    } catch (err) {
+      if (!isPermissionDeniedError(err)) throw err;
+      notifyFirestoreRulesUpdateNeeded();
+    }
+  }
+
+  state.localNotebooks = [createdNb, ...state.localNotebooks];
   saveLocalNotebooks(state.localNotebooks);
-  notebookView.selectNotebook(id);
+  if (selectInNotebookView) notebookView.selectNotebook(id);
   renderAllViews();
-  showToast(`Caderno "${name}" criado.`, 'success');
+  showToast(`Pasta/caderno "${name}" criado.`, 'success');
+  return createdNb;
 }
 
 async function persistUpdateNotebook(notebook, { name, description, color }) {
@@ -1034,7 +1081,7 @@ async function persistUpdateNotebook(notebook, { name, description, color }) {
   if (state.user && isCloud) {
     try {
       await updateNotebook(state.user.uid, notebook.id, { name, description, color });
-      showToast(`Caderno "${name}" atualizado.`, 'success');
+      showToast(`Pasta/caderno "${name}" atualizado.`, 'success');
       return;
     } catch (err) {
       if (!isPermissionDeniedError(err)) throw err;
@@ -1048,7 +1095,7 @@ async function persistUpdateNotebook(notebook, { name, description, color }) {
   );
   saveLocalNotebooks(state.localNotebooks);
   renderAllViews();
-  showToast(`Caderno "${name}" atualizado.`, 'success');
+  showToast(`Pasta/caderno "${name}" atualizado.`, 'success');
 }
 
 async function persistDeleteNotebook(notebookId) {
@@ -1066,7 +1113,7 @@ async function persistDeleteNotebook(notebookId) {
 
   notebookView.selectNotebook('all');
   renderAllViews();
-  showToast('Caderno excluído (os grifos foram mantidos em "Sem caderno").', 'info');
+  showToast('Pasta/caderno excluído (as notas foram mantidas em "Sem pasta").', 'info');
 }
 
 function handleOpenCreateHighlightModal(draft) {
@@ -1074,6 +1121,7 @@ function handleOpenCreateHighlightModal(draft) {
     mode: 'create',
     draft,
     notebooks: getAllNotebooks(),
+    onCreateNotebook: (payload) => persistCreateNotebook(payload, { selectInNotebookView: false }),
     onSave: async ({ color, note, notebookId }) => {
       await persistNewHighlight(draft, { color, note, notebookId, entryType: 'highlight' });
     },
@@ -1081,25 +1129,100 @@ function handleOpenCreateHighlightModal(draft) {
 }
 
 function handleOpenCreateManualNoteModal(defaultNotebookId = '') {
-  openHighlightModal(modalRoot, {
-    mode: 'manual',
-    draft: { notebookId: defaultNotebookId },
+  openNoteStudioModal(modalRoot, {
+    mode: 'create',
+    defaultNotebookId,
     notebooks: getAllNotebooks(),
-    onSave: async ({ color, note, notebookId, selectedText }) => {
-      await persistNewHighlight(
+    onCreateNotebook: (payload) => persistCreateNotebook(payload, { selectInNotebookView: false }),
+    onSave: async ({
+      title,
+      plainText,
+      htmlContent,
+      color,
+      notebookId,
+      inkStrokes,
+      inkDataUrl,
+      paperStyle,
+      canvasWidth,
+      canvasHeight,
+    }) => {
+      const noteId = await persistNewHighlight(
         { fileId: '__manual__', pageNumber: 1 },
-        { color, note, notebookId, selectedText, entryType: 'manual' }
+        { color, note: plainText, notebookId, selectedText: title, entryType: 'manual' }
       );
+      if (noteId) {
+        await saveRichNote(noteId, {
+          htmlContent,
+          inkStrokes,
+          inkDataUrl,
+          paperStyle,
+          canvasWidth,
+          canvasHeight,
+        });
+        state.richNoteMeta = await listRichNoteMeta();
+        renderAllViews();
+      }
+    },
+  });
+}
+
+async function handleOpenEditManualNote(note) {
+  if (!note?.id) return;
+  const richData = await loadRichNote(note.id);
+  openNoteStudioModal(modalRoot, {
+    mode: 'edit',
+    note,
+    richData,
+    notebooks: getAllNotebooks(),
+    onCreateNotebook: (payload) => persistCreateNotebook(payload, { selectInNotebookView: false }),
+    onSave: async ({
+      title,
+      plainText,
+      htmlContent,
+      color,
+      notebookId,
+      inkStrokes,
+      inkDataUrl,
+      paperStyle,
+      canvasWidth,
+      canvasHeight,
+    }) => {
+      await persistUpdateHighlight(note, {
+        color,
+        note: plainText,
+        notebookId,
+        selectedText: title,
+      });
+      await saveRichNote(note.id, {
+        htmlContent,
+        inkStrokes,
+        inkDataUrl,
+        paperStyle,
+        canvasWidth,
+        canvasHeight,
+      });
+      state.richNoteMeta = await listRichNoteMeta();
+      renderAllViews();
+    },
+    onDelete: async (hlId) => {
+      await persistDeleteHighlight(hlId);
     },
   });
 }
 
 function handleOpenEditHighlightModal(highlight, fileMeta) {
+  const isManual = highlight?.entryType === 'manual' || highlight?.fileId === '__manual__';
+  if (isManual) {
+    handleOpenEditManualNote(highlight);
+    return;
+  }
+
   openHighlightModal(modalRoot, {
     mode: 'edit',
     highlight,
     draft: { fileName: fileMeta?.name || '' },
     notebooks: getAllNotebooks(),
+    onCreateNotebook: (payload) => persistCreateNotebook(payload, { selectInNotebookView: false }),
     onSave: async ({ color, note, notebookId, selectedText }) => {
       await persistUpdateHighlight(highlight, { color, note, notebookId, selectedText });
     },
@@ -1373,6 +1496,7 @@ const notebookView = createNotebookView(panels.notebook, {
     }
   },
   onCreateManualNote: handleOpenCreateManualNoteModal,
+  onEditManualNote: handleOpenEditManualNote,
   onAssignHighlightToNotebook: async (hl, nextNotebookId) => {
     try {
       await persistUpdateHighlight(hl, { notebookId: nextNotebookId });
@@ -1437,12 +1561,13 @@ if (navigator.storage && typeof navigator.storage.persist === 'function') {
   navigator.storage.persist().catch(() => {});
 }
 
-// Carrega cache offline, capas renderizadas e índice de busca IndexedDB na inicialização
-Promise.all([listCachedPdfIds(), loadAllPdfCovers(), listIndexedDocuments()])
-  .then(([cachedIds, coversMap, indexedDocs]) => {
+// Carrega cache offline, capas renderizadas, índice de busca e notas ricas/S-Pen na inicialização
+Promise.all([listCachedPdfIds(), loadAllPdfCovers(), listIndexedDocuments(), listRichNoteMeta()])
+  .then(([cachedIds, coversMap, indexedDocs, richNoteMeta]) => {
     state.cachedPdfIds = cachedIds;
     state.coversMap = coversMap || {};
     state.indexedDocs = indexedDocs || {};
+    state.richNoteMeta = richNoteMeta || {};
     renderAllViews();
   })
   .catch(() => {});
