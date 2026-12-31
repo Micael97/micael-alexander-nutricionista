@@ -34,50 +34,299 @@ export async function getDriveFolderInfo(folderId, authOptions = {}) {
   };
 }
 
+const EXCLUDED_FOLDER_KEYWORDS = [
+  'documentos pessoais',
+  'trabalho',
+  'amazonet',
+  'ticket',
+  'hq ',
+  'invencivel',
+  'paraapagar',
+  'para apagar',
+  'financeiro',
+  'curriculo',
+  'catalogo',
+  'moda',
+  'calca',
+  'tenis',
+  'fifa',
+  'dragon ball',
+  'batalha dos deuses',
+  'fotos',
+  'gemini',
+  'appsheet',
+  'hitman',
+  'google ai',
+  'google earth',
+  'treino',
+  'outros',
+  'cartas/textos',
+  'afiliado',
+  'my designs',
+  'moletom',
+  'jogger',
+  'esporte fino',
+  'destroyed',
+  'personagens',
+  'videos',
+  'palavras cruzadas',
+];
+
+const STUDY_FOLDER_KEYWORDS = [
+  'nutri',
+  'faculdade',
+  'patologia',
+  'farmacologia',
+  'higiene',
+  'vigilancia',
+  'servicos de alimentacao',
+  'anatomia',
+  'bioquim',
+  'biofis',
+  'fisiologia',
+  'histologia',
+  'embriologia',
+  'genetica',
+  'biosseguranca',
+  'saude',
+  'materias anteriores',
+  'livros',
+  'dietoterapia',
+  'habilidades medicas',
+  'hidratacao',
+  'lipideos',
+  'minerais',
+  'piramide',
+  'guias alimentares',
+  'seguranca do paciente',
+  'rdc anvisa',
+  'estudo',
+];
+
+function normalizeFolderName(str = '') {
+  return String(str || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function cleanFolderDisplayName(str = '') {
+  return String(str || '').replace(/\s+/g, ' ').trim();
+}
+
+function isFolderExcluded(folder, folderById) {
+  let cur = folder;
+  const seen = new Set();
+  while (cur && !seen.has(cur.id)) {
+    seen.add(cur.id);
+    const norm = normalizeFolderName(cur.name);
+    if (EXCLUDED_FOLDER_KEYWORDS.some((kw) => norm.includes(kw))) {
+      return true;
+    }
+    const parentId = Array.isArray(cur.parents) ? cur.parents[0] : '';
+    cur = parentId ? folderById.get(parentId) : null;
+  }
+  return false;
+}
+
+function isStudyFolder(folder, mainFolderId, folderById) {
+  if (!folder?.id) return false;
+  if (folder.id === mainFolderId) return true;
+  if (isFolderExcluded(folder, folderById)) return false;
+
+  let cur = folder;
+  const seen = new Set();
+  while (cur && !seen.has(cur.id)) {
+    seen.add(cur.id);
+    const norm = normalizeFolderName(cur.name);
+    if (STUDY_FOLDER_KEYWORDS.some((kw) => norm.includes(kw))) {
+      return true;
+    }
+    const parentId = Array.isArray(cur.parents) ? cur.parents[0] : '';
+    cur = parentId ? folderById.get(parentId) : null;
+  }
+  return false;
+}
+
+async function fetchPaginatedDriveFiles(query, fields, authOptions = {}, { orderBy = '', pageSize = 200 } = {}) {
+  const results = [];
+  let pageToken = '';
+
+  do {
+    const params = new URLSearchParams({
+      q: query,
+      fields: `nextPageToken,files(${fields})`,
+      pageSize: String(pageSize),
+      includeItemsFromAllDrives: 'true',
+      supportsAllDrives: 'true',
+    });
+    if (orderBy) params.set('orderBy', orderBy);
+    if (pageToken) params.set('pageToken', pageToken);
+
+    const res = await fetchDriveApi(`${DRIVE_API_BASE}/files?${params.toString()}`, { method: 'GET' }, authOptions);
+    const data = await res.json();
+    if (Array.isArray(data.files)) {
+      results.push(...data.files);
+    }
+    pageToken = data.nextPageToken || '';
+  } while (pageToken);
+
+  return results;
+}
+
 /**
  * Lista todos os arquivos PDF dentro da pasta configurada (com suporte a paginação).
  */
 export async function listPdfsInFolder(folderId, authOptions = {}) {
   const safeId = assertSafeDriveId(folderId, 'ID da pasta');
   const query = `'${safeId}' in parents and mimeType = 'application/pdf' and trashed = false`;
-  const files = [];
-  let pageToken = '';
+  const rawFiles = await fetchPaginatedDriveFiles(
+    query,
+    'id,name,size,modifiedTime,webViewLink,thumbnailLink,parents',
+    authOptions,
+    { orderBy: 'name_natural', pageSize: 100 }
+  );
 
-  do {
-    const params = new URLSearchParams({
-      q: query,
-      fields: 'nextPageToken,files(id,name,size,modifiedTime,webViewLink,thumbnailLink)',
-      orderBy: 'name_natural',
-      pageSize: '100',
-      includeItemsFromAllDrives: 'true',
-      supportsAllDrives: 'true',
+  return rawFiles.map((item) => ({
+    id: item.id,
+    name: item.name,
+    size: Number(item.size || 0),
+    modifiedTime: item.modifiedTime || '',
+    webViewLink: item.webViewLink || '',
+    thumbnailLink: item.thumbnailLink || '',
+    folderId: safeId,
+    folderName: '',
+    inMainFolder: true,
+    source: 'drive',
+  }));
+}
+
+/**
+ * Lista os PDFs da pasta principal E reconhece automaticamente PDFs de outras pastas
+ * de estudo/nutrição/faculdade no Google Drive (mantendo os arquivos onde estão,
+ * sem misturar documentos pessoais ou de trabalho, e preservando capa + nome da pasta).
+ */
+export async function listStudyLibraryPdfs(
+  mainFolderId,
+  { mainFolderName = '', includeExternalStudyFolders = true } = {},
+  authOptions = {}
+) {
+  const safeMainId = assertSafeDriveId(mainFolderId, 'ID da pasta');
+  const mainLabel = cleanFolderDisplayName(mainFolderName) || 'Pasta Principal';
+
+  if (!includeExternalStudyFolders) {
+    const onlyMain = await listPdfsInFolder(safeMainId, authOptions);
+    return onlyMain.map((f) => ({ ...f, folderName: mainLabel, inMainFolder: true }));
+  }
+
+  // 1. Lista pastas acessíveis no Drive para descobrir pastas de estudo/nutrição (sem mover nada)
+  const allFolders = await fetchPaginatedDriveFiles(
+    "mimeType = 'application/vnd.google-apps.folder' and trashed = false",
+    'id,name,parents',
+    authOptions,
+    { pageSize: 200 }
+  );
+
+  const folderById = new Map();
+  for (const f of allFolders) {
+    folderById.set(f.id, {
+      id: f.id,
+      name: cleanFolderDisplayName(f.name) || 'Pasta',
+      parents: Array.isArray(f.parents) ? f.parents : [],
     });
+  }
+  if (!folderById.has(safeMainId)) {
+    folderById.set(safeMainId, { id: safeMainId, name: mainLabel, parents: [] });
+  } else if (mainFolderName) {
+    folderById.get(safeMainId).name = mainLabel;
+  }
 
-    if (pageToken) {
-      params.set('pageToken', pageToken);
+  const recognizedIds = new Set([safeMainId]);
+  for (const folder of folderById.values()) {
+    if (isStudyFolder(folder, safeMainId, folderById)) {
+      recognizedIds.add(folder.id);
     }
+  }
 
-    const res = await fetchDriveApi(`${DRIVE_API_BASE}/files?${params.toString()}`, { method: 'GET' }, authOptions);
-    const data = await res.json();
-
-    if (Array.isArray(data.files)) {
-      for (const item of data.files) {
-        files.push({
-          id: item.id,
-          name: item.name,
-          size: Number(item.size || 0),
-          modifiedTime: item.modifiedTime || '',
-          webViewLink: item.webViewLink || '',
-          thumbnailLink: item.thumbnailLink || '',
-          source: 'drive',
-        });
+  // 2. Expande 1 nível de subpastas dentro das pastas reconhecidas (ex.: subpastas de "Livros" compartilhado)
+  const seedIds = Array.from(recognizedIds);
+  const CHUNK_SIZE = 15;
+  for (let i = 0; i < seedIds.length; i += CHUNK_SIZE) {
+    const chunk = seedIds.slice(i, i + CHUNK_SIZE);
+    const parentExpr = chunk.map((id) => `'${id}' in parents`).join(' or ');
+    try {
+      const subFolders = await fetchPaginatedDriveFiles(
+        `(${parentExpr}) and mimeType = 'application/vnd.google-apps.folder' and trashed = false`,
+        'id,name,parents',
+        authOptions,
+        { pageSize: 200 }
+      );
+      for (const sf of subFolders) {
+        const cleaned = {
+          id: sf.id,
+          name: cleanFolderDisplayName(sf.name) || 'Subpasta',
+          parents: Array.isArray(sf.parents) ? sf.parents : [],
+        };
+        if (!folderById.has(sf.id)) {
+          folderById.set(sf.id, cleaned);
+        }
+        if (!isFolderExcluded(cleaned, folderById)) {
+          recognizedIds.add(sf.id);
+        }
       }
+    } catch {
+      // ignora falha parcial em subpastas compartilhadas
     }
+  }
 
-    pageToken = data.nextPageToken || '';
-  } while (pageToken);
+  // 3. Busca todos os PDFs em todas as pastas de estudo reconhecidas (em lotes rápidos)
+  const targetFolderIds = Array.from(recognizedIds);
+  const pdfById = new Map();
 
-  return files;
+  for (let i = 0; i < targetFolderIds.length; i += CHUNK_SIZE) {
+    const chunk = targetFolderIds.slice(i, i + CHUNK_SIZE);
+    const parentExpr = chunk.map((id) => `'${id}' in parents`).join(' or ');
+    const query = `(${parentExpr}) and mimeType = 'application/pdf' and trashed = false`;
+
+    const batchFiles = await fetchPaginatedDriveFiles(
+      query,
+      'id,name,size,modifiedTime,webViewLink,thumbnailLink,parents',
+      authOptions,
+      { pageSize: 200 }
+    );
+
+    for (const item of batchFiles) {
+      const parents = Array.isArray(item.parents) ? item.parents : [];
+      const inMainFolder = parents.includes(safeMainId);
+      const matchedParentId = inMainFolder
+        ? safeMainId
+        : parents.find((pid) => recognizedIds.has(pid)) || parents[0] || '';
+      const folderMeta = matchedParentId ? folderById.get(matchedParentId) : null;
+      const folderName = inMainFolder ? mainLabel : folderMeta?.name || 'Outra pasta';
+
+      const existing = pdfById.get(item.id);
+      if (existing && existing.inMainFolder) continue;
+
+      pdfById.set(item.id, {
+        id: item.id,
+        name: item.name,
+        size: Number(item.size || 0),
+        modifiedTime: item.modifiedTime || '',
+        webViewLink: item.webViewLink || '',
+        thumbnailLink: item.thumbnailLink || '',
+        folderId: matchedParentId,
+        folderName,
+        inMainFolder,
+        source: 'drive',
+      });
+    }
+  }
+
+  return Array.from(pdfById.values()).sort((a, b) =>
+    (a.name || '').localeCompare(b.name || '', 'pt-BR', { numeric: true, sensitivity: 'base' })
+  );
 }
 
 /**

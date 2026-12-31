@@ -107,6 +107,8 @@ function highlightAccentInsensitive(text, rawQuery) {
 export function createLibraryView(container, callbacks) {
   let searchQuery = '';
   let selectedTopic = 'all';
+  let selectedFolder = 'all';
+  let visibleCardsLimit = 80;
   let termsPanelOpen = false;
   let savedTerms = loadSavedTerms();
   let searchResults = [];
@@ -119,6 +121,26 @@ export function createLibraryView(container, callbacks) {
   let searchSerial = 0;
   let driveSearchSerial = 0;
   let lastState = null;
+
+  function collectFoldersSummary(files, mainFolderName = '') {
+    const map = new Map();
+    const fallbackMain = String(mainFolderName || '').replace(/\s+/g, ' ').trim() || 'Pasta principal';
+    for (const file of files || []) {
+      if (file.source === 'local') continue;
+      const inMain = file.inMainFolder !== false;
+      const rawName = String(file.folderName || '').replace(/\s+/g, ' ').trim();
+      const label = inMain ? rawName || fallbackMain : rawName || 'Outra pasta';
+      const key = inMain ? '__main__' : file.folderId || label;
+      const entry = map.get(key) || { key, label, count: 0, inMainFolder: inMain };
+      entry.count += 1;
+      map.set(key, entry);
+    }
+    return Array.from(map.values()).sort((a, b) => {
+      if (a.inMainFolder !== b.inMainFolder) return a.inMainFolder ? -1 : 1;
+      if (b.count !== a.count) return b.count - a.count;
+      return a.label.localeCompare(b.label, 'pt-BR');
+    });
+  }
 
   function collectAllTopics(files, progressMap) {
     const set = new Set();
@@ -409,6 +431,13 @@ export function createLibraryView(container, callbacks) {
     const queryNorm = normalizeSearchText(searchQuery);
 
     const filteredFiles = combinedFiles.filter((file) => {
+      if (selectedFolder !== 'all' && file.source !== 'local') {
+        const fileFolderKey =
+          file.inMainFolder !== false
+            ? '__main__'
+            : file.folderId || String(file.folderName || 'Outra pasta').replace(/\s+/g, ' ').trim();
+        if (fileFolderKey !== selectedFolder) return false;
+      }
       const tags = progressMap?.[file.id]?.tags || [];
       if (selectedTopic !== 'all' && !tags.includes(selectedTopic)) {
         return false;
@@ -416,7 +445,8 @@ export function createLibraryView(container, callbacks) {
       if (!queryNorm) return true;
       const titleNorm = normalizeSearchText(file.name);
       const tagsNorm = normalizeSearchText(tags.join(' '));
-      return titleNorm.includes(queryNorm) || tagsNorm.includes(queryNorm);
+      const folderNorm = normalizeSearchText(file.folderName || '');
+      return titleNorm.includes(queryNorm) || tagsNorm.includes(queryNorm) || folderNorm.includes(queryNorm);
     });
 
     if (combinedFiles.length === 0) {
@@ -539,7 +569,10 @@ export function createLibraryView(container, callbacks) {
       `;
     }
 
-    const cardsHtml = filteredFiles
+    const visibleFiles = filteredFiles.slice(0, visibleCardsLimit);
+    const remainingCount = Math.max(0, filteredFiles.length - visibleFiles.length);
+
+    const cardsHtml = visibleFiles
       .map((file) => {
         const progress = progressMap?.[file.id];
         const lastPage = progress?.lastPage || 0;
@@ -550,10 +583,14 @@ export function createLibraryView(container, callbacks) {
         const indexMeta = indexedDocs?.[file.id];
         const isIndexingThis = indexingState?.fileId === file.id;
         const anotherIndexing = Boolean(indexingState && indexingState.fileId !== file.id);
+        const externalFolderBadge =
+          file.source !== 'local' && file.inMainFolder === false && file.folderName
+            ? `<span class="folder-origin-badge" title="Pasta no Google Drive: ${escapeHtml(file.folderName)}">${escapeHtml(file.folderName)}</span>`
+            : '';
 
         const tagsMarkup =
-          tags.length > 0
-            ? `<div class="pdf-card__tags">${tags
+          tags.length > 0 || externalFolderBadge
+            ? `<div class="pdf-card__tags">${externalFolderBadge}${tags
                 .map((t) => `<span class="topic-chip">${escapeHtml(t)}</span>`)
                 .join('')}</div>`
             : '';
@@ -629,7 +666,20 @@ export function createLibraryView(container, callbacks) {
       })
       .join('');
 
-    return `<div class="pdf-grid">${cardsHtml}</div>`;
+    const loadMoreHtml =
+      remainingCount > 0
+        ? `
+        <div class="library-load-more">
+          <span class="form-hint">Exibindo ${visibleFiles.length} de ${filteredFiles.length} PDFs</span>
+          <div class="library-load-more__actions">
+            <button type="button" class="btn btn--secondary btn--sm" id="btn-lib-load-more">Mostrar mais (+80)</button>
+            <button type="button" class="btn btn--ghost btn--sm" id="btn-lib-load-all">Mostrar todos (${filteredFiles.length})</button>
+          </div>
+        </div>
+      `
+        : '';
+
+    return `<div class="pdf-grid">${cardsHtml}</div>${loadMoreHtml}`;
   }
 
   function bindDynamicResults(state) {
@@ -741,6 +791,16 @@ export function createLibraryView(container, callbacks) {
 
     cardsRoot?.querySelectorAll('[data-cancel-index]').forEach((btn) => {
       btn.addEventListener('click', () => callbacks.onCancelIndexing?.());
+    });
+
+    cardsRoot?.querySelector('#btn-lib-load-more')?.addEventListener('click', () => {
+      visibleCardsLimit += 80;
+      updateDynamicSectionsOnly(lastState || state);
+    });
+
+    cardsRoot?.querySelector('#btn-lib-load-all')?.addEventListener('click', () => {
+      visibleCardsLimit = Math.max(visibleCardsLimit, combinedFiles.length + 100);
+      updateDynamicSectionsOnly(lastState || state);
     });
 
     cardsRoot?.querySelectorAll('[data-tags-file-id]').forEach((btn) => {
@@ -866,8 +926,14 @@ export function createLibraryView(container, callbacks) {
       selectedTopic = 'all';
     }
 
+    const foldersSummary = collectFoldersSummary(files, folderName);
+    if (selectedFolder !== 'all' && !foldersSummary.some((f) => f.key === selectedFolder)) {
+      selectedFolder = 'all';
+    }
+
     const indexedCount = Object.keys(indexedDocs || {}).length;
     const termsCount = getMergedTerms(state).length;
+    const extraFoldersCount = Math.max(0, foldersSummary.length - 1);
 
     const firebaseStatusClass = user
       ? 'status-pill--ok'
@@ -887,15 +953,43 @@ export function createLibraryView(container, callbacks) {
         : driveExpired
           ? 'status-pill--warn'
           : '';
+    const folderSummarySuffix =
+      files.length > 0
+        ? extraFoldersCount > 0
+          ? ` · ${files.length} PDFs (${foldersSummary.length} pastas)`
+          : ` · ${files.length} PDFs`
+        : folderName
+          ? ` · ${folderName}`
+          : '';
     const driveStatusLabel = driveConnected
-      ? `Drive ativo${folderName ? ` · ${folderName}` : ''}`
+      ? `Drive ativo${folderSummarySuffix}`
       : files.length > 0
-        ? `Catálogo salvo${folderName ? ` · ${folderName}` : ''}`
+        ? `Catálogo salvo${folderSummarySuffix}`
         : driveExpired
           ? 'Token do Drive expirado'
           : driveConfigured
             ? 'Drive pronto para conectar'
             : 'Drive não configurado';
+
+    const folderPillsHtml =
+      foldersSummary.length >= 2
+        ? `
+        <div class="notebook-shelf" id="library-folders-shelf" role="group" aria-label="Filtrar por pasta do Google Drive">
+          <button type="button" class="notebook-shelf-pill ${selectedFolder === 'all' ? 'is-active' : ''}" data-lib-folder="all">
+            Todas as pastas (${files.length})
+          </button>
+          ${foldersSummary
+            .map(
+              (folder) => `
+              <button type="button" class="notebook-shelf-pill ${selectedFolder === folder.key ? 'is-active' : ''}" data-lib-folder="${escapeHtml(folder.key)}">
+                ${escapeHtml(folder.label)} (${folder.count})
+              </button>
+            `
+            )
+            .join('')}
+        </div>
+      `
+        : '';
 
     const topicPillsHtml =
       allTopics.length > 0
@@ -918,7 +1012,7 @@ export function createLibraryView(container, callbacks) {
           <div class="library-hero__top">
             <div>
               <h2 class="section-heading">Biblioteca e Busca Rápida</h2>
-              <p class="section-lead">Acervo privado de Nutrição com capas, busca em livros indexados e no Google Drive.</p>
+              <p class="section-lead">Acervo privado de Nutrição com capas, pastas de estudo do Drive e busca rápida.</p>
             </div>
             <div class="status-row">
               <span class="status-pill ${firebaseStatusClass}">
@@ -980,6 +1074,7 @@ export function createLibraryView(container, callbacks) {
 
         <div id="library-terms-root">${buildTermsDrawerMarkup(state)}</div>
 
+        ${folderPillsHtml}
         ${topicPillsHtml}
 
         <div id="library-search-results">${buildSearchResultsMarkup(state)}</div>
@@ -991,6 +1086,7 @@ export function createLibraryView(container, callbacks) {
     if (searchInput) {
       searchInput.addEventListener('input', (e) => {
         searchQuery = e.target.value;
+        visibleCardsLimit = 80;
         triggerFullTextSearch(lastState || state);
       });
     }
@@ -998,6 +1094,7 @@ export function createLibraryView(container, callbacks) {
     container.querySelector('#form-library-search')?.addEventListener('submit', (e) => {
       e.preventDefault();
       if (searchInput) searchQuery = searchInput.value;
+      visibleCardsLimit = 80;
       triggerFullTextSearch(lastState || state, { immediate: true, interactiveDrive: true });
     });
 
@@ -1023,9 +1120,18 @@ export function createLibraryView(container, callbacks) {
       e.target.value = '';
     });
 
+    container.querySelectorAll('[data-lib-folder]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        selectedFolder = btn.getAttribute('data-lib-folder') || 'all';
+        visibleCardsLimit = 80;
+        render(lastState || state);
+      });
+    });
+
     container.querySelectorAll('[data-lib-topic]').forEach((btn) => {
       btn.addEventListener('click', () => {
         selectedTopic = btn.getAttribute('data-lib-topic') || 'all';
+        visibleCardsLimit = 80;
         render(lastState || state);
       });
     });

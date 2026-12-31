@@ -40,7 +40,7 @@ import {
 } from './services/googleDriveAuth.js';
 import {
   getDriveFolderInfo,
-  listPdfsInFolder,
+  listStudyLibraryPdfs,
   searchDriveFullText,
   downloadPdfBytes,
 } from './services/driveService.js';
@@ -467,10 +467,17 @@ async function refreshDriveFiles({ interactiveOnExpired = false } = {}) {
       interactive: interactiveOnExpired,
       hint: getDriveHintEmail(),
     };
-    const [folderInfo, files] = await Promise.all([
-      getDriveFolderInfo(state.config.driveFolderId, authOpts).catch(() => null),
-      listPdfsInFolder(state.config.driveFolderId, authOpts),
-    ]);
+    const folderInfo = await getDriveFolderInfo(state.config.driveFolderId, authOpts).catch(() => null);
+    const resolvedFolderName = folderInfo?.name || state.config.driveFolderName || '';
+
+    const files = await listStudyLibraryPdfs(
+      state.config.driveFolderId,
+      {
+        mainFolderName: resolvedFolderName,
+        includeExternalStudyFolders: true,
+      },
+      authOpts
+    );
 
     if (folderInfo?.name && folderInfo.name !== state.config.driveFolderName) {
       state.config = saveAppConfig({ driveFolderName: folderInfo.name });

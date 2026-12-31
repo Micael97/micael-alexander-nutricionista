@@ -269,6 +269,9 @@ export function saveCachedDriveCatalog(folderId, files) {
           modifiedTime: f.modifiedTime || '',
           webViewLink: f.webViewLink || '',
           thumbnailLink: f.thumbnailLink || '',
+          folderId: f.folderId || '',
+          folderName: f.folderName || '',
+          inMainFolder: f.inMainFolder !== false,
           source: 'drive',
         })),
       })
