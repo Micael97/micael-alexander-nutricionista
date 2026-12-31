@@ -33,7 +33,7 @@ function loadReflowPrefs() {
   try {
     const raw = window.localStorage.getItem(REFLOW_PREFS_KEY);
     const parsed = raw ? JSON.parse(raw) : {};
-    const fontSize = Math.max(14, Math.min(26, Number(parsed.fontSize) || 18));
+    const fontSize = Math.max(14, Math.min(32, Number(parsed.fontSize) || 18));
     const theme = ['light', 'sepia', 'dark'].includes(parsed.theme) ? parsed.theme : 'sepia';
     return { fontSize, theme };
   } catch {
@@ -120,37 +120,38 @@ export function createReaderView(container, callbacks) {
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 12H5"/><path d="M12 19l-7-7 7-7"/></svg>
           </button>
           <h2 class="reader-doc-title" id="reader-doc-title">Nenhum documento aberto</h2>
-          <button type="button" class="reader-page-hl-badge is-hidden" id="btn-page-highlights" title="Ver grifos desta página">
-            <span id="page-hl-count">0</span> grifos
-          </button>
+          <div class="reader-doc-actions">
+            <button type="button" class="reader-page-hl-badge is-hidden" id="btn-page-highlights" title="Ver grifos desta página">
+              <span id="page-hl-count">0</span> grifos
+            </button>
+            <button type="button" class="reader-icon-btn" id="btn-reader-go-notebook" title="Abrir Caderno de Notas" aria-label="Abrir Caderno de Notas">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>
+            </button>
+            <button type="button" class="reader-icon-btn" id="btn-toggle-immersive" title="Modo foco tela cheia (Kindle)" aria-label="Alternar modo foco tela cheia">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
+            </button>
+          </div>
         </div>
 
         <div class="reader-controls-group">
-          <button type="button" class="reader-icon-btn is-active" id="btn-mode-original" title="Modo Original (PDF)">
-            <span>PDF</span>
-          </button>
-          <button type="button" class="reader-icon-btn" id="btn-mode-reflow" title="Modo Leitura (Refluxo)">
-            <span>Refluxo</span>
-          </button>
-          <button type="button" class="reader-icon-btn" id="btn-translate-page" title="Traduzir página inteira (estudos clínicos em inglês/espanhol)">
-            <span>Trad. pág.</span>
-          </button>
-
-          <!-- Controles Modo Original (PDF) -->
-          <div class="reader-mode-controls" id="controls-original">
-            <button type="button" class="reader-icon-btn" id="btn-fit-toggle" title="Alternar ajuste (Página inteira / Largura)" aria-label="Alternar ajuste da página">
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/></svg>
+          <div class="reader-mode-switch" role="group" aria-label="Modo de leitura">
+            <button type="button" class="reader-icon-btn is-active" id="btn-mode-original" title="Modo Original (PDF com tabelas e figuras)">
+              <span>PDF</span>
             </button>
-            <button type="button" class="reader-icon-btn" id="btn-zoom-out" title="Diminuir zoom (-)" aria-label="Diminuir zoom">−</button>
-            <button type="button" class="reader-icon-btn" id="btn-zoom-reset" title="Resetar zoom (100%)">100%</button>
-            <button type="button" class="reader-icon-btn" id="btn-zoom-in" title="Aumentar zoom (+)" aria-label="Aumentar zoom">+</button>
+            <button type="button" class="reader-icon-btn" id="btn-mode-reflow" title="Modo Texto Ajustável (encaixe automático na tela)">
+              <span>Texto</span>
+            </button>
           </div>
 
-          <!-- Controles Modo Leitura (Refluxo) -->
-          <div class="reader-mode-controls is-hidden" id="controls-reflow">
-            <button type="button" class="reader-icon-btn" id="btn-font-dec" title="Diminuir fonte" aria-label="Diminuir tamanho da fonte">A−</button>
+          <!-- Zoom somente da letra (encaixa o texto perfeitamente na largura da tela) -->
+          <div class="reader-mode-controls" id="controls-font-size" aria-label="Tamanho da letra">
+            <button type="button" class="reader-icon-btn" id="btn-font-dec" title="Diminuir tamanho da letra" aria-label="Diminuir tamanho da letra">A−</button>
             <span class="reader-font-indicator" id="label-font-size">${reflowPrefs.fontSize}px</span>
-            <button type="button" class="reader-icon-btn" id="btn-font-inc" title="Aumentar fonte" aria-label="Aumentar tamanho da fonte">A+</button>
+            <button type="button" class="reader-icon-btn" id="btn-font-inc" title="Aumentar só a letra com encaixe na tela" aria-label="Aumentar tamanho da letra">A+</button>
+          </div>
+
+          <!-- Temas do Modo Texto (Refluxo) -->
+          <div class="reader-mode-controls is-hidden" id="controls-reflow">
             <div class="theme-switcher" role="group" aria-label="Tema de leitura">
               <button type="button" class="theme-chip theme-chip--light" data-reflow-theme="light" title="Tema Claro" aria-label="Tema Claro"></button>
               <button type="button" class="theme-chip theme-chip--sepia" data-reflow-theme="sepia" title="Tema Sépia" aria-label="Tema Sépia"></button>
@@ -158,11 +159,18 @@ export function createReaderView(container, callbacks) {
             </div>
           </div>
 
-          <button type="button" class="reader-icon-btn" id="btn-reader-go-notebook" title="Abrir Caderno de Notas" aria-label="Abrir Caderno de Notas">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>
-          </button>
-          <button type="button" class="reader-icon-btn" id="btn-toggle-immersive" title="Modo foco tela cheia (Kindle)" aria-label="Alternar modo foco tela cheia">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
+          <!-- Zoom da página inteira (para gráficos/tabelas no Modo PDF em telas maiores) -->
+          <div class="reader-mode-controls" id="controls-original">
+            <button type="button" class="reader-icon-btn" id="btn-fit-toggle" title="Alternar ajuste (Página inteira / Largura)" aria-label="Alternar ajuste da página">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/></svg>
+            </button>
+            <button type="button" class="reader-icon-btn reader-desktop-only" id="btn-zoom-out" title="Diminuir zoom da página" aria-label="Diminuir zoom da página">−</button>
+            <button type="button" class="reader-icon-btn reader-desktop-only" id="btn-zoom-reset" title="Resetar zoom da página (100%)">100%</button>
+            <button type="button" class="reader-icon-btn reader-desktop-only" id="btn-zoom-in" title="Aumentar zoom da página (gráficos/tabelas)" aria-label="Aumentar zoom da página">+</button>
+          </div>
+
+          <button type="button" class="reader-icon-btn" id="btn-translate-page" title="Traduzir página inteira (estudos clínicos em inglês/espanhol)">
+            <span>Traduzir</span>
           </button>
         </div>
       </div>
@@ -553,11 +561,11 @@ export function createReaderView(container, callbacks) {
   function layoutReflowColumns({ alignEnd = false, keepSubPage = false } = {}) {
     if (displayMode !== 'reflow' || !reader?.hasDocument()) return;
 
-    const frameRect = els.reflowScroller.getBoundingClientRect();
-    const colWidth = Math.max(240, Math.floor(frameRect.width));
-    const colHeight = Math.max(200, Math.floor(frameRect.height));
-    const colGap = 36;
+    const colWidth = Math.max(200, Math.floor(els.reflowScroller.clientWidth));
+    const colHeight = Math.max(180, Math.floor(els.reflowScroller.clientHeight));
+    const colGap = 32;
 
+    els.reflowContent.style.width = `${colWidth}px`;
     els.reflowContent.style.height = `${colHeight}px`;
     els.reflowContent.style.columnWidth = `${colWidth}px`;
     els.reflowContent.style.columnGap = `${colGap}px`;
@@ -565,7 +573,7 @@ export function createReaderView(container, callbacks) {
     reflowColumnStride = colWidth + colGap;
 
     const scrollW = els.reflowContent.scrollWidth;
-    reflowSubTotal = Math.max(1, Math.round((scrollW + colGap) / reflowColumnStride));
+    reflowSubTotal = Math.max(1, Math.ceil((scrollW - 2) / reflowColumnStride));
 
     if (alignEnd) {
       reflowSubPage = reflowSubTotal - 1;
@@ -1144,20 +1152,33 @@ export function createReaderView(container, callbacks) {
   els.btnModeReflow.addEventListener('click', () => setDisplayMode('reflow'));
   els.btnTranslatePage.addEventListener('click', () => runTranslateCurrentPage(pageTranslateLang));
 
-  // Controles Refluxo
-  els.btnFontDec.addEventListener('click', () => {
-    reflowPrefs.fontSize = Math.max(14, reflowPrefs.fontSize - 2);
+  // Controles de tamanho da letra (A- / A+): aumenta só a letra e encaixa o texto na tela
+  let notifiedAutoReflow = false;
+  async function adjustLetterSize(delta) {
+    reflowPrefs.fontSize = Math.max(14, Math.min(32, reflowPrefs.fontSize + delta));
     saveReflowPrefs(reflowPrefs);
     syncThemeButtons();
-    layoutReflowColumns({ keepSubPage: true });
-  });
 
-  els.btnFontInc.addEventListener('click', () => {
-    reflowPrefs.fontSize = Math.min(26, reflowPrefs.fontSize + 2);
-    saveReflowPrefs(reflowPrefs);
-    syncThemeButtons();
-    layoutReflowColumns({ keepSubPage: true });
-  });
+    if (displayMode !== 'reflow') {
+      if (reader?.hasDocument()) {
+        await setDisplayMode('reflow');
+        if (!notifiedAutoReflow) {
+          notifiedAutoReflow = true;
+          callbacks.onToast?.('Modo Texto ativado: só a letra aumenta e o texto se encaixa na tela. Toque em PDF para gráficos.', 'info');
+        }
+      } else {
+        await setDisplayMode('reflow');
+      }
+      return;
+    }
+
+    window.requestAnimationFrame(() => {
+      layoutReflowColumns({ keepSubPage: true });
+    });
+  }
+
+  els.btnFontDec.addEventListener('click', () => adjustLetterSize(-2));
+  els.btnFontInc.addEventListener('click', () => adjustLetterSize(2));
 
   container.querySelectorAll('[data-reflow-theme]').forEach((btn) => {
     btn.addEventListener('click', () => {

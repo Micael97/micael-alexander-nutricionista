@@ -578,8 +578,8 @@
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 8px 10px;
-  padding: 8px 12px;
+  gap: 6px 10px;
+  padding: 7px 10px;
   background: var(--bg-stage-elevated);
   border-bottom: 1px solid var(--border-dark);
   min-width: 0;
@@ -588,13 +588,15 @@
 .reader-doc-meta {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   min-width: 0;
-  flex: 1 1 200px;
+  flex: 1 1 220px;
 }
 
 .reader-doc-title {
   margin: 0;
+  flex: 1 1 0%;
+  min-width: 0;
   font-size: 0.88rem;
   font-weight: 600;
   color: var(--ink-on-dark);
@@ -603,39 +605,51 @@
   text-overflow: ellipsis;
 }
 
+.reader-doc-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
 .reader-controls-group {
   display: flex;
   align-items: center;
   gap: 6px;
   flex-shrink: 0;
   max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
 }
 
-@media (max-width: 639px) {
-  .reader-doc-meta {
-    flex: 1 1 100%;
-  }
+.reader-controls-group::-webkit-scrollbar {
+  display: none;
+}
 
-  .reader-controls-group {
-    width: 100%;
-    justify-content: space-between;
-  }
+.reader-mode-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
 }
 
 .reader-icon-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 36px;
-  height: 36px;
+  min-width: 34px;
+  height: 34px;
   padding: 0 9px;
   border-radius: var(--radius-xs);
   border: 1px solid var(--border-dark);
   background: rgba(255, 255, 255, 0.05);
   color: var(--ink-on-dark);
-  font-size: 0.8rem;
+  font-size: 0.78rem;
   font-weight: 600;
-  gap: 5px;
+  gap: 4px;
+  white-space: nowrap;
+  flex-shrink: 0;
   transition: background-color 0.15s, border-color 0.15s;
 }
 
@@ -655,8 +669,48 @@
 }
 
 .reader-icon-btn svg {
-  width: 17px;
-  height: 17px;
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+}
+
+@media (max-width: 759px) {
+  .reader-doc-meta {
+    flex: 1 1 100%;
+  }
+
+  .reader-controls-group {
+    width: 100%;
+    justify-content: space-between;
+    gap: 4px;
+    padding-bottom: 1px;
+  }
+
+  .reader-icon-btn {
+    min-width: 31px;
+    height: 33px;
+    padding: 0 7px;
+    font-size: 0.74rem;
+  }
+
+  .reader-icon-btn.reader-desktop-only {
+    display: none;
+  }
+
+  .reader-font-indicator {
+    min-width: 28px;
+    font-size: 0.71rem;
+  }
+
+  .theme-switcher {
+    gap: 4px;
+    padding: 3px 5px;
+  }
+
+  .theme-chip {
+    width: 19px;
+    height: 19px;
+  }
 }
 
 /* Horizontal Stage — Strictly Horizontal Pagination, No Infinite Vertical Scroll */
@@ -686,10 +740,26 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 12px;
+  padding: 4px;
   min-width: 100%;
   min-height: 100%;
+  box-sizing: border-box;
   transition: transform 0.22s var(--ease-out), opacity 0.18s ease;
+}
+
+@media (min-width: 640px) {
+  .reader-viewport {
+    padding: 12px;
+  }
+}
+
+.reader-stage.is-zoomed .reader-viewport {
+  width: max-content;
+  height: max-content;
+  min-width: 100%;
+  min-height: 100%;
+  align-items: flex-start;
+  justify-content: flex-start;
 }
 
 .reader-viewport.is-swiping {
@@ -698,11 +768,13 @@
 
 .pdf-page-frame {
   position: relative;
+  margin: auto;
   background: #ffffff;
   border-radius: 4px;
   box-shadow: var(--shadow-page);
   overflow: hidden;
   line-height: 0;
+  flex-shrink: 0;
 }
 
 .pdf-page-canvas {
@@ -1093,15 +1165,18 @@ textarea.form-control {
 .reader-mode-controls {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
+  flex-shrink: 0;
 }
 
 .reader-font-indicator {
   font-family: var(--font-mono);
-  font-size: 0.76rem;
+  font-size: 0.74rem;
   color: hsl(150 12% 84%);
-  min-width: 36px;
+  min-width: 34px;
   text-align: center;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .theme-switcher {
@@ -1121,6 +1196,23 @@ textarea.form-control {
   border: 2px solid transparent;
   padding: 0;
   transition: transform 0.15s, border-color 0.15s;
+}
+
+@media (max-width: 759px) {
+  .reader-font-indicator {
+    min-width: 28px;
+    font-size: 0.7rem;
+  }
+
+  .theme-switcher {
+    gap: 4px;
+    padding: 3px 5px;
+  }
+
+  .theme-chip {
+    width: 19px;
+    height: 19px;
+  }
 }
 
 .theme-chip:hover {
@@ -1221,14 +1313,14 @@ textarea.form-control {
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 12px 14px;
+  padding: 6px;
   overflow: hidden;
   transition: background-color 0.2s ease, color 0.2s ease;
 }
 
 @media (min-width: 760px) {
   .reflow-stage {
-    padding: 18px 72px;
+    padding: 16px 68px;
   }
 }
 
@@ -1271,7 +1363,8 @@ textarea.form-control {
   border: 1px solid var(--reflow-border);
   border-radius: var(--radius-md);
   box-shadow: var(--shadow-sm);
-  padding: 20px 20px 30px;
+  padding: 16px 16px 28px;
+  box-sizing: border-box;
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -1279,7 +1372,7 @@ textarea.form-control {
 
 @media (min-width: 760px) {
   .reflow-book-frame {
-    padding: 30px 42px 34px;
+    padding: 28px 40px 34px;
   }
 }
 
@@ -1289,15 +1382,19 @@ textarea.form-control {
   width: 100%;
   overflow: hidden;
   position: relative;
+  box-sizing: border-box;
 }
 
 .reflow-content {
   height: 100%;
+  box-sizing: border-box;
   column-fill: auto;
   font-family: var(--font-display), Georgia, serif;
-  line-height: 1.72;
-  letter-spacing: 0.005em;
+  line-height: 1.62;
+  letter-spacing: 0.004em;
   color: var(--reflow-ink);
+  overflow-wrap: break-word;
+  word-wrap: break-word;
   user-select: text;
   -webkit-user-select: text;
   transition: transform 0.24s var(--ease-out);
@@ -1305,18 +1402,22 @@ textarea.form-control {
 }
 
 .reflow-heading {
-  margin: 0 0 0.7em;
+  margin: 0 0 0.65em;
+  max-width: 100%;
   font-family: var(--font-display), Georgia, serif;
-  font-size: 1.18em;
+  font-size: 1.14em;
   font-weight: 600;
-  line-height: 1.35;
+  line-height: 1.32;
   color: var(--reflow-ink);
+  overflow-wrap: anywhere;
   break-after: avoid;
 }
 
 .reflow-paragraph {
-  margin: 0 0 0.92em;
+  margin: 0 0 0.85em;
+  max-width: 100%;
   text-align: left;
+  overflow-wrap: anywhere;
   hyphens: auto;
 }
 

@@ -149,16 +149,18 @@ export class LazyPdfReader {
 
   getLayoutKey() {
     const rect = this.stageEl.getBoundingClientRect();
-    const w = Math.max(240, Math.floor(rect.width - 24));
-    const h = Math.max(240, Math.floor(rect.height - 24));
+    const pad = rect.width < 640 ? 8 : 24;
+    const w = Math.max(240, Math.floor(rect.width - pad));
+    const h = Math.max(240, Math.floor(rect.height - pad));
     const dpr = Math.min(window.devicePixelRatio || 1, MAX_DPR).toFixed(2);
     return `${this.fitMode}:${this.zoomFactor.toFixed(2)}:${w}x${h}@${dpr}`;
   }
 
   computeScale(baseViewport) {
     const rect = this.stageEl.getBoundingClientRect();
-    const availW = Math.max(240, rect.width - 28);
-    const availH = Math.max(240, rect.height - 28);
+    const pad = rect.width < 640 ? 8 : 24;
+    const availW = Math.max(240, rect.width - pad);
+    const availH = Math.max(240, rect.height - pad);
 
     const scaleX = availW / baseViewport.width;
     const scaleY = availH / baseViewport.height;

@@ -241,6 +241,18 @@ export async function indexPdfInBatches(fileMeta, uint8Bytes, { signal, onProgre
         await writePagesBatch(db, batch);
         batch = [];
 
+        const isFinal = pageNum === totalPages;
+        const checkpointMeta = {
+          fileId: fileMeta.id,
+          fileName: fileMeta.name,
+          totalPages,
+          indexedPages: pageNum,
+          partial: !isFinal,
+          modifiedTime: fileMeta.modifiedTime || '',
+          indexedAt: Date.now(),
+        };
+        await saveIndexedDocMeta(db, checkpointMeta);
+
         const percent = Math.round((pageNum / totalPages) * 100);
         onProgress?.({ currentPage: pageNum, totalPages, percent });
 
@@ -254,6 +266,7 @@ export async function indexPdfInBatches(fileMeta, uint8Bytes, { signal, onProgre
       fileName: fileMeta.name,
       totalPages,
       indexedPages: totalPages,
+      partial: false,
       modifiedTime: fileMeta.modifiedTime || '',
       indexedAt: Date.now(),
     };

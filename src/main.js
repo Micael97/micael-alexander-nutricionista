@@ -386,17 +386,12 @@ async function handleSignOut() {
       unsubscribeNotebooks = null;
     }
     await signOutUser();
-    clearCachedDriveCatalog();
-    await Promise.all([clearCachedPdfs(), clearSearchIndex()]);
-    state.files = [];
-    state.cachedPdfIds = new Set();
-    state.indexedDocs = {};
     state.indexingState = null;
     state.cloudHighlights = [];
     state.cloudNotebooks = [];
     state.driveConnected = false;
     state.driveExpired = false;
-    showToast('Você saiu da sua conta e o cache/índice local foi limpo.', 'info');
+    showToast('Você saiu da conta. Seus livros indexados e capas continuam salvos neste dispositivo.', 'info');
     renderAllViews();
   } catch (err) {
     showToast(err?.message || 'Erro ao sair.', 'error');
@@ -1344,15 +1339,34 @@ if (document.readyState === 'complete') {
   window.addEventListener('load', tryInitGis);
 }
 
+// Solicita armazenamento persistente para que o celular não limpe os livros indexados no IndexedDB
+if (navigator.storage && typeof navigator.storage.persist === 'function') {
+  navigator.storage.persist().catch(() => {});
+}
+
 // Carrega cache offline, capas renderizadas e índice de busca IndexedDB na inicialização
 Promise.all([listCachedPdfIds(), loadAllPdfCovers(), listIndexedDocuments()])
   .then(([cachedIds, coversMap, indexedDocs]) => {
     state.cachedPdfIds = cachedIds;
     state.coversMap = coversMap || {};
-    state.indexedDocs = indexedDocs;
+    state.indexedDocs = indexedDocs || {};
     renderAllViews();
   })
   .catch(() => {});
+
+// Garante reidratação do índice ao voltar para a aba (ex.: app em segundo plano no celular)
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') {
+    listIndexedDocuments()
+      .then((indexedDocs) => {
+        if (indexedDocs && Object.keys(indexedDocs).length > 0) {
+          state.indexedDocs = indexedDocs;
+          libraryView.refreshDynamic(buildViewState());
+        }
+      })
+      .catch(() => {});
+  }
+});
 
 // Boot inicial
 renderAllViews();
