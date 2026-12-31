@@ -651,7 +651,7 @@ export function createLibraryView(container, callbacks) {
                     ? `<button type="button" class="btn btn--danger-ghost btn--sm" data-cancel-index="true">Cancelar</button>`
                     : indexMeta
                       ? `<button type="button" class="btn btn--ghost btn--sm" data-index-file-id="${escapeHtml(file.id)}" ${anotherIndexing ? 'disabled' : ''} title="Indexado em ${indexMeta.totalPages} páginas. Clique para reindexar.">✓ Indexado (${indexMeta.totalPages}p)</button>`
-                      : `<button type="button" class="btn btn--secondary btn--sm" data-index-file-id="${escapeHtml(file.id)}" ${anotherIndexing ? 'disabled' : ''} title="Extrair texto em lotes no IndexedDB para busca rápida">Indexar busca</button>`
+                      : `<button type="button" class="btn btn--secondary btn--sm" data-index-file-id="${escapeHtml(file.id)}" ${anotherIndexing ? 'disabled' : ''} title="Extrair texto em lotes no IndexedDB para busca rápida">Indexar</button>`
                 }
                 <button type="button" class="btn btn--ghost btn--sm" data-tags-file-id="${escapeHtml(file.id)}" title="Gerenciar tópicos/tags deste PDF">
                   ${tags.length > 0 ? 'Tópicos' : '+ Tópicos'}

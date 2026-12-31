@@ -2245,8 +2245,10 @@ textarea.form-control--note {
 }
 
 .pdf-card__footer--wrap {
-  flex-wrap: wrap;
-  gap: 8px;
+  flex-wrap: nowrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
 }
 
 .pdf-card__tools {
@@ -2254,6 +2256,49 @@ textarea.form-control--note {
   align-items: center;
   flex-wrap: wrap;
   gap: 4px;
+  min-width: 0;
+}
+
+.pdf-card__footer--wrap .btn--sm {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+@media (max-width: 639px) {
+  .pdf-card {
+    padding: 12px 13px;
+    gap: 10px;
+  }
+
+  .pdf-card__head {
+    gap: 10px;
+  }
+
+  .pdf-card__title {
+    font-size: 0.88rem;
+    line-height: 1.3;
+  }
+
+  .pdf-card__meta {
+    gap: 4px 6px;
+    font-size: 0.72rem;
+  }
+
+  .pdf-card__footer--wrap {
+    padding-top: 8px;
+    gap: 5px;
+  }
+
+  .pdf-card__footer--wrap .btn--sm {
+    padding: 5px 9px;
+    font-size: 0.74rem;
+    min-height: 32px;
+  }
+
+  .pdf-cover {
+    width: 54px;
+    height: 74px;
+  }
 }
 
 /* Popover de Tradução Contextual (MyMemory + Fallback Google Tradutor) */
@@ -2377,6 +2422,13 @@ textarea.form-control--note {
   background: var(--bg-subtle);
   box-shadow: 0 3px 8px rgba(18, 28, 23, 0.12);
   position: relative;
+}
+
+@media (max-width: 639px) {
+  .pdf-cover {
+    width: 54px;
+    height: 74px;
+  }
 }
 
 .pdf-cover__img {
