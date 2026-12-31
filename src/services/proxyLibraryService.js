@@ -129,3 +129,24 @@ export async function downloadProxyPdfBytes(fileId, { onProgress } = {}) {
   onProgress?.({ loaded, total: total || loaded, percent: 100 });
   return merged;
 }
+
+/**
+ * Baixa a capa (thumbnail) de um PDF autenticado via Firebase e retorna como Data URL (para cache offline no IndexedDB).
+ */
+export async function fetchProxyThumbnailDataUrl(fileId) {
+  if (!fileId) return '';
+  try {
+    const resp = await proxyFetch(`/api/thumbnail/${encodeURIComponent(fileId)}`);
+    if (!resp.ok) return '';
+    const blob = await resp.blob();
+    if (!blob || blob.size < 100) return '';
+    return await new Promise((resolve) => {
+      const reader = new FileReader();
+      reader.onloadend = () => resolve(typeof reader.result === 'string' ? reader.result : '');
+      reader.onerror = () => resolve('');
+      reader.readAsDataURL(blob);
+    });
+  } catch {
+    return '';
+  }
+}

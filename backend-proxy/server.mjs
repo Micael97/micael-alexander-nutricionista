@@ -561,16 +561,46 @@ const server = http.createServer(async (req, res) => {
         await getCatalog(false);
       }
       const allowedFile = allowedFileMap.get(fileId);
-      if (!allowedFile?.thumbnailLink) {
-        sendJson(req, res, 404, { error: 'Miniatura indisponível.' });
+      if (!allowedFile) {
+        sendJson(req, res, 404, { error: 'Arquivo não encontrado.' });
         return;
       }
 
-      const token = await getDriveServiceAccessToken();
-      const imgResp = await fetch(allowedFile.thumbnailLink, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      if (!imgResp.ok || !imgResp.body) {
+      const fetchThumbImage = async (thumbUrl) => {
+        if (!thumbUrl) return null;
+        // Google Drive thumbnailLink (lh3.googleusercontent.com) funciona sem header Authorization;
+        // se falhar com 401/403 (ex.: docs.google.com), tenta com Bearer token.
+        const hiResUrl = thumbUrl.replace(/=s\d+$/, '=s320');
+        let resp = await fetch(hiResUrl).catch(() => null);
+        if (resp && resp.ok && resp.body) return resp;
+
+        const token = await getDriveServiceAccessToken();
+        resp = await fetch(thumbUrl, {
+          headers: { Authorization: `Bearer ${token}` },
+        }).catch(() => null);
+        if (resp && resp.ok && resp.body) return resp;
+        return null;
+      };
+
+      let imgResp = await fetchThumbImage(allowedFile.thumbnailLink);
+
+      // Se o link da miniatura expirou ou não veio no cache, consulta fresco na Drive API
+      if (!imgResp) {
+        try {
+          const freshMeta = await driveJsonFetch(
+            `${DRIVE_API_BASE}/files/${encodeURIComponent(fileId)}?fields=thumbnailLink&supportsAllDrives=true`
+          );
+          if (freshMeta?.thumbnailLink) {
+            allowedFile.thumbnailLink = freshMeta.thumbnailLink;
+            allowedFile.hasThumbnail = true;
+            imgResp = await fetchThumbImage(freshMeta.thumbnailLink);
+          }
+        } catch {
+          // ignora
+        }
+      }
+
+      if (!imgResp || !imgResp.ok || !imgResp.body) {
         res.writeHead(404, getCorsHeaders(req));
         res.end();
         return;
@@ -579,7 +609,7 @@ const server = http.createServer(async (req, res) => {
       res.writeHead(200, {
         ...getCorsHeaders(req),
         'Content-Type': imgResp.headers.get('content-type') || 'image/jpeg',
-        'Cache-Control': 'private, max-age=3600',
+        'Cache-Control': 'private, max-age=86400',
       });
       Readable.fromWeb(imgResp.body).pipe(res);
       return;

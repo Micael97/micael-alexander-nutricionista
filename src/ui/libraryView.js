@@ -172,10 +172,11 @@ export function createLibraryView(container, callbacks) {
     const driveThumb = file.thumbnailLink || '';
     const src = localCover || driveThumb;
     const cleanTitle = String(file.name || '').replace(/\.pdf$/i, '');
+    const needsProxyCover = !src && file.source === 'proxy';
 
     if (src) {
       return `
-        <div class="pdf-cover" aria-hidden="true">
+        <div class="pdf-cover" data-cover-file-id="${escapeHtml(file.id)}" aria-hidden="true">
           <img
             src="${escapeHtml(src)}"
             alt=""
@@ -193,7 +194,7 @@ export function createLibraryView(container, callbacks) {
     }
 
     return `
-      <div class="pdf-cover" aria-hidden="true">
+      <div class="pdf-cover" data-cover-file-id="${escapeHtml(file.id)}" ${needsProxyCover ? 'data-needs-proxy-cover="1"' : ''} aria-hidden="true">
         <div class="pdf-cover__fallback">
           <span class="pdf-cover__tag">${file.source === 'local' ? 'LOCAL' : 'PDF'}</span>
           <span class="pdf-cover__mini-title">${escapeHtml(cleanTitle.slice(0, 34))}</span>
@@ -810,6 +811,115 @@ export function createLibraryView(container, callbacks) {
         if (target) callbacks.onEditDocumentTags?.(target);
       });
     });
+
+    scheduleVisibleProxyCovers(cardsRoot);
+  }
+
+  // Carregamento sob demanda das capas autenticadas via Cloud Run Proxy (com limite de concorrência)
+  let coverObserver = null;
+  const coverQueue = [];
+  const queuedOrActiveCovers = new Set();
+  const failedProxyCovers = new Set();
+  let activeCoverRequests = 0;
+  const MAX_CONCURRENT_COVERS = 5;
+
+  function applyCoverToDom(fileId, dataUrl) {
+    if (!fileId || !dataUrl) return;
+    const slots = container.querySelectorAll(`[data-cover-file-id="${CSS.escape(fileId)}"]`);
+    slots.forEach((slot) => {
+      slot.removeAttribute('data-needs-proxy-cover');
+      const fallback = slot.querySelector('.pdf-cover__fallback');
+      let img = slot.querySelector('.pdf-cover__img');
+      if (!img) {
+        img = document.createElement('img');
+        img.className = 'pdf-cover__img';
+        img.alt = '';
+        img.loading = 'lazy';
+        img.onerror = () => {
+          img.style.display = 'none';
+          if (fallback) fallback.style.display = 'flex';
+        };
+        slot.insertBefore(img, slot.firstChild);
+      }
+      img.src = dataUrl;
+      img.style.display = 'block';
+      if (fallback) fallback.style.display = 'none';
+    });
+  }
+
+  function pumpCoverQueue() {
+    while (activeCoverRequests < MAX_CONCURRENT_COVERS && coverQueue.length > 0) {
+      const fileId = coverQueue.shift();
+      if (!fileId || failedProxyCovers.has(fileId)) continue;
+      if (lastState?.coversMap?.[fileId]) {
+        applyCoverToDom(fileId, lastState.coversMap[fileId]);
+        queuedOrActiveCovers.delete(fileId);
+        continue;
+      }
+
+      activeCoverRequests += 1;
+      Promise.resolve(callbacks.onRequestProxyCover?.(fileId))
+        .then((dataUrl) => {
+          if (dataUrl) {
+            applyCoverToDom(fileId, dataUrl);
+          } else {
+            failedProxyCovers.add(fileId);
+          }
+        })
+        .catch(() => {
+          failedProxyCovers.add(fileId);
+        })
+        .finally(() => {
+          activeCoverRequests = Math.max(0, activeCoverRequests - 1);
+          queuedOrActiveCovers.delete(fileId);
+          pumpCoverQueue();
+        });
+    }
+  }
+
+  function enqueueProxyCover(fileId) {
+    if (!fileId || !callbacks.onRequestProxyCover) return;
+    if (failedProxyCovers.has(fileId) || queuedOrActiveCovers.has(fileId)) return;
+    if (lastState?.coversMap?.[fileId]) {
+      applyCoverToDom(fileId, lastState.coversMap[fileId]);
+      return;
+    }
+    queuedOrActiveCovers.add(fileId);
+    coverQueue.push(fileId);
+    pumpCoverQueue();
+  }
+
+  function scheduleVisibleProxyCovers(cardsRoot) {
+    if (coverObserver) {
+      coverObserver.disconnect();
+      coverObserver = null;
+    }
+    if (!cardsRoot || !callbacks.onRequestProxyCover) return;
+
+    const pendingSlots = cardsRoot.querySelectorAll('[data-needs-proxy-cover="1"]');
+    if (pendingSlots.length === 0) return;
+
+    if (typeof IntersectionObserver !== 'function') {
+      Array.from(pendingSlots)
+        .slice(0, 24)
+        .forEach((slot) => enqueueProxyCover(slot.getAttribute('data-cover-file-id')));
+      return;
+    }
+
+    coverObserver = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (!entry.isIntersecting) continue;
+          const el = entry.target;
+          const fileId = el.getAttribute('data-cover-file-id');
+          coverObserver?.unobserve(el);
+          if (fileId) enqueueProxyCover(fileId);
+        }
+      },
+      { rootMargin: '320px 0px' }
+    );
+
+    pendingSlots.forEach((slot) => coverObserver.observe(slot));
   }
 
   function updateDynamicSectionsOnly(state) {

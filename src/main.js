@@ -59,6 +59,7 @@ import {
   fetchProxyCatalog,
   searchProxyLibrary,
   downloadProxyPdfBytes,
+  fetchProxyThumbnailDataUrl,
 } from './services/proxyLibraryService.js';
 import {
   getCachedPdfBytes,
@@ -1853,6 +1854,16 @@ const libraryView = createLibraryView(panels.library, {
   onCancelIndexing: handleCancelIndexing,
   onOpenSearchHit: handleOpenSearchHit,
   onEditDocumentTags: handleEditDocumentTags,
+  onRequestProxyCover: async (fileId) => {
+    if (!fileId) return '';
+    if (state.coversMap[fileId]) return state.coversMap[fileId];
+    const dataUrl = await fetchProxyThumbnailDataUrl(fileId);
+    if (dataUrl) {
+      state.coversMap[fileId] = dataUrl;
+      savePdfCover(fileId, dataUrl).catch(() => {});
+    }
+    return dataUrl;
+  },
   onSearchDriveFullText: async (query, { interactive = false, scope = 'all' } = {}) => {
     // Opção B: busca pelo servidor seguro autenticado via Firebase (zero Google OAuth!)
     if (!state.isAdmin || !hasValidAccessToken()) {
