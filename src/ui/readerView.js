@@ -1546,6 +1546,21 @@ export function createReaderView(container, callbacks) {
       };
     },
 
+    setCanAnnotate(allowed) {
+      const can = Boolean(allowed);
+      els.btnGoNotebook.classList.toggle('is-hidden', !can);
+      els.btnCtxHighlightNote.classList.toggle('is-hidden', !can);
+      els.selectionMenu.querySelector('.selection-menu__colors')?.classList.toggle('is-hidden', !can);
+      els.selectionMenu.querySelector('.selection-menu__sep')?.classList.toggle('is-hidden', !can);
+      trEls.btnSaveNote?.classList.toggle('is-hidden', !can);
+      if (!can) {
+        els.btnPageHl.classList.add('is-hidden');
+        els.pageHlDrawer.classList.add('is-hidden');
+      } else {
+        updatePageHighlightsBadgeAndDrawer();
+      }
+    },
+
     setHighlightsForCurrentFile(highlights = []) {
       currentFileHighlights = Array.isArray(highlights) ? highlights : [];
       if (!reader?.hasDocument()) return;

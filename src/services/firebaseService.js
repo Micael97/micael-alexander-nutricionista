@@ -398,4 +398,190 @@ export async function deleteNotebook(uid, notebookId) {
   await deleteDoc(ref);
 }
 
+// ============================================================================
+// Perfil Exclusivo do Usuário (users/{uid}/profile/info)
+// ============================================================================
+
+export async function loadUserProfile(uid) {
+  if (!db || !uid) return null;
+  const ref = doc(db, 'users', uid, 'profile', 'info');
+  const snap = await getDoc(ref);
+  return snap.exists() ? snap.data() : null;
+}
+
+export async function saveUserProfile(uid, { displayName = '', studyFocus = '', bio = '' }) {
+  if (!db || !uid) {
+    throw new Error('Faça login para atualizar seu perfil.');
+  }
+  const ref = doc(db, 'users', uid, 'profile', 'info');
+  await setDoc(
+    ref,
+    {
+      displayName: String(displayName || '').trim().slice(0, 100),
+      studyFocus: String(studyFocus || '').trim().slice(0, 120),
+      bio: String(bio || '').trim().slice(0, 400),
+      updatedAt: serverTimestamp(),
+    },
+    { merge: true }
+  );
+}
+
+// ============================================================================
+// Controle de Acesso Exclusivo e Gestão de Usuários (allowedUsers/{email})
+// Somente o Admin (micaelalexander00@gmail.com) pode listar/criar/editar/excluir.
+// ============================================================================
+
+export const USER_ROLES = [
+  {
+    id: 'student',
+    label: 'Estudante (Leitor + Caderno próprio)',
+    shortLabel: 'Estudante',
+    description: 'Lê os livros compartilhados e cria grifos, cadernos e notas 100% privados.',
+  },
+  {
+    id: 'reader',
+    label: 'Somente Leitor',
+    shortLabel: 'Somente Leitor',
+    description: 'Acessa os livros compartilhados, dicionário e tradutor, sem criar cadernos ou notas.',
+  },
+];
+
+function normalizeAllowedEmail(email = '') {
+  return String(email || '').trim().toLowerCase().slice(0, 160);
+}
+
+function isValidEmailFormat(email = '') {
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
+}
+
+/**
+ * Verifica se o usuário autenticado tem permissão para entrar no app.
+ * - Admin (micaelalexander00@gmail.com): acesso total automático.
+ * - Outros e-mails: exige registro ativo em `allowedUsers/{emailLower}`.
+ */
+export async function checkUserAccess(user) {
+  if (!user || !user.email) {
+    return { allowed: false, role: 'none', isAdmin: false, reason: 'unauthenticated' };
+  }
+
+  const email = normalizeAllowedEmail(user.email);
+  if (email === 'micaelalexander00@gmail.com') {
+    return { allowed: true, role: 'admin', isAdmin: true, reason: 'admin', invite: null };
+  }
+
+  if (!db) {
+    return { allowed: false, role: 'none', isAdmin: false, reason: 'db_unavailable' };
+  }
+
+  try {
+    const ref = doc(db, 'allowedUsers', email);
+    const snap = await getDoc(ref);
+    if (!snap.exists()) {
+      return { allowed: false, role: 'none', isAdmin: false, reason: 'not_invited' };
+    }
+    const data = snap.data();
+    if (data?.active !== true) {
+      return { allowed: false, role: 'none', isAdmin: false, reason: 'paused', invite: data };
+    }
+    const role = data.role === 'reader' ? 'reader' : 'student';
+    return { allowed: true, role, isAdmin: false, reason: 'allowed', invite: data };
+  } catch (err) {
+    console.warn('[firebaseService] Erro ao verificar permissão de usuário:', err?.message || err);
+    if (err?.code === 'permission-denied') {
+      return { allowed: false, role: 'none', isAdmin: false, reason: 'not_invited' };
+    }
+    return { allowed: false, role: 'none', isAdmin: false, reason: 'error', error: err };
+  }
+}
+
+export function subscribeAllowedUsers(onUpdate, onError) {
+  if (!db) return () => {};
+  const colRef = collection(db, 'allowedUsers');
+  const q = query(colRef, orderBy('updatedAt', 'desc'));
+
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const items = [];
+      snapshot.forEach((docSnap) => {
+        items.push({ id: docSnap.id, ...docSnap.data() });
+      });
+      onUpdate?.(items);
+    },
+    (err) => {
+      console.warn('[firebaseService] Aviso na assinatura de usuários autorizados:', err?.message || err);
+      onError?.(err);
+    }
+  );
+}
+
+export async function upsertAllowedUser({
+  email,
+  displayName = '',
+  role = 'student',
+  active = true,
+  notes = '',
+  isEdit = false,
+}) {
+  if (!db) throw new Error('Firebase não inicializado.');
+
+  const cleanEmail = normalizeAllowedEmail(email);
+  if (!isValidEmailFormat(cleanEmail)) {
+    throw new Error('Informe um endereço de e-mail Google válido.');
+  }
+  if (cleanEmail === 'micaelalexander00@gmail.com') {
+    throw new Error('O e-mail do Administrador já possui acesso total permanente.');
+  }
+
+  const safeRole = role === 'reader' ? 'reader' : 'student';
+  const safeName = String(displayName || '').trim().slice(0, 100);
+  const safeNotes = String(notes || '').trim().slice(0, 300);
+  const safeActive = Boolean(active);
+
+  const ref = doc(db, 'allowedUsers', cleanEmail);
+  const existing = await getDoc(ref);
+
+  if (existing.exists() || isEdit) {
+    await updateDoc(ref, {
+      displayName: safeName,
+      role: safeRole,
+      active: safeActive,
+      notes: safeNotes,
+      updatedAt: serverTimestamp(),
+    });
+  } else {
+    await setDoc(ref, {
+      email: cleanEmail,
+      displayName: safeName,
+      role: safeRole,
+      active: safeActive,
+      notes: safeNotes,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  }
+
+  return cleanEmail;
+}
+
+export async function toggleAllowedUserActive(email, nextActive) {
+  if (!db || !email) return;
+  const cleanEmail = normalizeAllowedEmail(email);
+  if (cleanEmail === 'micaelalexander00@gmail.com') return;
+  const ref = doc(db, 'allowedUsers', cleanEmail);
+  await updateDoc(ref, {
+    active: Boolean(nextActive),
+    updatedAt: serverTimestamp(),
+  });
+}
+
+export async function deleteAllowedUser(email) {
+  if (!db || !email) return;
+  const cleanEmail = normalizeAllowedEmail(email);
+  if (cleanEmail === 'micaelalexander00@gmail.com') return;
+  const ref = doc(db, 'allowedUsers', cleanEmail);
+  await deleteDoc(ref);
+}
+
+
 

@@ -15,9 +15,9 @@
   <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,600&family=JetBrains+Mono:wght@400;500&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
 
   <!-- Modular Stylesheets -->
-  <link rel="stylesheet" href="./src/styles/tokens.css?v=20261231c" />
-  <link rel="stylesheet" href="./src/styles/layout.css?v=20261231c" />
-  <link rel="stylesheet" href="./src/styles/components.css?v=20261231c" />
+  <link rel="stylesheet" href="./src/styles/tokens.css?v=20261231d" />
+  <link rel="stylesheet" href="./src/styles/layout.css?v=20261231d" />
+  <link rel="stylesheet" href="./src/styles/components.css?v=20261231d" />
 
   <!-- Google Identity Services (Client-side OAuth 2.0 for Google Drive API v3) -->
   <script src="https://accounts.google.com/gsi/client" async defer></script>
@@ -50,9 +50,12 @@
         </button>
       </nav>
 
-      <!-- Header Right Actions: Auth & Setup -->
+      <!-- Header Right Actions: Admin Users, Setup & Auth/Profile -->
       <div class="header-actions">
-        <button type="button" id="btn-open-setup" class="icon-btn" title="Configurações do Firebase e Google Drive" aria-label="Configurações">
+        <button type="button" id="btn-open-admin-users" class="icon-btn is-hidden" title="Gerenciar Usuários Autorizados (Admin)" aria-label="Gerenciar Usuários">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+        </button>
+        <button type="button" id="btn-open-setup" class="icon-btn is-hidden" title="Configurações do Firebase e Google Drive (Admin)" aria-label="Configurações">
           <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
         </button>
         <div id="header-auth-slot" class="header-auth-slot"></div>
@@ -76,8 +79,11 @@
       </button>
     </div>
 
-    <!-- Main Workspace (3 Tab Panels) -->
+    <!-- Main Workspace (3 Tab Panels + Exclusive Access Gate) -->
     <main class="app-main" id="app-main">
+      <!-- Gate de Login / Acesso Exclusivo -->
+      <section id="access-gate-overlay" class="access-gate is-hidden" aria-live="polite"></section>
+
       <!-- Tab 1: Biblioteca e Busca Rápida -->
       <section id="panel-library" class="tab-panel is-active" aria-labelledby="nav-desktop-library"></section>
 
@@ -89,7 +95,7 @@
     </main>
 
     <!-- Mobile Bottom Tab Bar -->
-    <nav class="mobile-nav" aria-label="Navegação inferior">
+    <nav class="mobile-nav" id="mobile-nav" aria-label="Navegação inferior">
       <button type="button" class="mobile-nav__item is-active" data-tab="library" id="nav-mobile-library" aria-selected="true">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
         <span>Biblioteca</span>
@@ -112,6 +118,6 @@
   <div id="toast-root" class="toast-root" aria-live="polite"></div>
 
   <!-- ES Module Entry Point -->
-  <script type="module" src="./src/main.js?v=20261231c"></script>
+  <script type="module" src="./src/main.js?v=20261231d"></script>
 </body>
 </html>

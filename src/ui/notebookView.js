@@ -490,13 +490,19 @@ export function createNotebookView(container, callbacks) {
             </div>
           </nav>
 
-          <div class="sn-sidebar__footer">
-            <hr class="sn-divider" />
-            <button type="button" class="sn-nav-item" id="btn-sn-open-settings">
-              <span class="sn-nav-icon">${GEAR_ICON_SVG}</span>
-              <span class="sn-nav-label">Configurações</span>
-            </button>
-          </div>
+          ${
+            state.isAdmin
+              ? `
+            <div class="sn-sidebar__footer">
+              <hr class="sn-divider" />
+              <button type="button" class="sn-nav-item" id="btn-sn-open-settings">
+                <span class="sn-nav-icon">${GEAR_ICON_SVG}</span>
+                <span class="sn-nav-label">Configurações</span>
+              </button>
+            </div>
+          `
+              : ''
+          }
         </aside>
 
         <!-- Área Principal das Notas da Aba Selecionada -->

@@ -4,51 +4,88 @@ rules_version = '2';
 // Assumed Data Model — Micael Alexander Nutricionista
 // ===============================================================
 //
-// All user data is strictly isolated under `users/{uid}` and accessible
-// ONLY to the authenticated owner (`request.auth != null && request.auth.uid == uid`).
-// All other paths, including the root `users/{uid}` document and any
-// unlisted subcollections/documents, are denied by default.
+// Exclusive multi-user access control with strict per-UID data isolation:
+// - Exclusive Admin: ONLY `micaelalexander00@gmail.com` (verified email).
+// - Invited Users: Managed by Admin in `allowedUsers/{emailId}` with roles:
+//     * `student`: Read shared Drive library + private progress, profile,
+//                  highlights, notes, and notebooks.
+//     * `reader`:  Read shared Drive library + private progress and profile;
+//                  NO access to highlights, notes, or notebooks.
+// - Strict Per-User Isolation: Every subcollection under `users/{uid}` requires
+//   `request.auth.uid == uid`. Even the Admin CANNOT read or write another
+//   user's private settings, profile, documents, highlights, or notebooks.
+// - Default Deny: Root `users/{uid}` and all unmatched paths are denied.
 //
-// 1. Document: users/{uid}/settings/preferences
+// 1. Collection: allowedUsers/{emailId}
+//    Document ID: normalized lowercase email (3..160 chars, != admin email)
+//    Fields (hasOnly):
+//      - email:       string    (required, == emailId, 3..160 chars, immutable)
+//      - displayName: string    (optional, 0..100 chars) - Friendly user label
+//      - role:        string    (required, enum: student|reader)
+//      - active:      bool      (required) - True grants access; false pauses access
+//      - notes:       string    (optional, 0..300 chars) - Admin internal notes
+//      - createdAt:   timestamp (required, immutable on update if present)
+//      - updatedAt:   timestamp (required)
+//    Access:
+//      - get:    Admin OR verified user reading strictly their own emailId
+//      - list:   Admin ONLY (prevents PII / email enumeration)
+//      - create: Admin ONLY (valid schema, emailId != admin email)
+//      - update: Admin ONLY (valid schema, email & createdAt immutable, emailId != admin email)
+//      - delete: Admin ONLY (emailId != admin email)
+//
+// 2. Document: users/{uid}/settings/preferences
 //    Document ID: strictly `preferences`
+//    Access: Owner (`request.auth.uid == uid`) AND active allowed user (or Admin)
 //    Fields (hasOnly):
-//      - driveFolderId:   string (required, 0..128 chars) - Google Drive folder ID
-//      - driveFolderName: string (required, 0..200 chars) - Cached Drive folder display name
-//      - updatedAt:       timestamp (required)            - Server timestamp of last update
+//      - driveFolderId:   string    (required, 0..128 chars) - Google Drive folder ID
+//      - driveFolderName: string    (required, 0..200 chars) - Cached Drive folder name
+//      - updatedAt:       timestamp (required)               - Last update timestamp
 //
-// 2. Collection: users/{uid}/documents/{fileId}
+// 3. Document: users/{uid}/profile/info
+//    Document ID: strictly `info`
+//    Access: Owner (`request.auth.uid == uid`) AND active allowed user (or Admin)
+//    Fields (hasOnly):
+//      - displayName: string    (optional, 0..100 chars) - User display name
+//      - studyFocus:  string    (optional, 0..120 chars) - Study area/focus
+//      - bio:         string    (optional, 0..400 chars) - Study goals/bio
+//      - updatedAt:   timestamp (required)               - Last update timestamp
+//
+// 4. Collection: users/{uid}/documents/{fileId}
 //    Document ID: Google Drive file ID (1..128 chars)
+//    Access: Owner (`request.auth.uid == uid`) AND active allowed user (or Admin)
 //    Fields (hasOnly):
-//      - fileId:     string (required, == fileId, 1..128 chars, immutable) - PDF file ID
-//      - fileName:   string (required, 1..240 chars)                       - PDF display name
-//      - lastPage:   int    (required, 1..50000)                           - Last read page
-//      - totalPages: int    (required, 1..50000, >= lastPage)              - Total PDF pages
-//      - tags:       list   (optional, max 20 items, each string 1..60 chars) - Study tags
-//      - updatedAt:  timestamp (required)                                  - Last sync timestamp
+//      - fileId:     string    (required, == fileId, 1..128 chars, immutable)
+//      - fileName:   string    (required, 1..240 chars)
+//      - lastPage:   int       (required, 1..50000)
+//      - totalPages: int       (required, 1..50000, >= lastPage)
+//      - tags:       list      (optional, max 20 items, each string 1..60 chars)
+//      - updatedAt:  timestamp (required)
 //
-// 3. Collection: users/{uid}/highlights/{highlightId}  (Stage 2 + Stage 3)
+// 5. Collection: users/{uid}/highlights/{highlightId}
 //    Document ID: highlight ID (1..128 chars)
+//    Access: Owner (`request.auth.uid == uid`) AND active `student` (or Admin)
 //    Fields (hasOnly):
-//      - fileId:        string    (required, 1..128 chars, immutable on update) - Parent PDF file ID
-//      - pageNumber:    int       (required, 1..50000)                          - Page of highlight
-//      - selectedText:  string    (required, 1..5000 chars)                     - Highlighted passage
-//      - contextBefore: string    (optional, 0..500 chars)                      - Surrounding text before
-//      - contextAfter:  string    (optional, 0..500 chars)                      - Surrounding text after
+//      - fileId:        string    (required, 1..128 chars, immutable on update)
+//      - pageNumber:    int       (required, 1..50000)
+//      - selectedText:  string    (required, 1..5000 chars)
+//      - contextBefore: string    (optional, 0..500 chars)
+//      - contextAfter:  string    (optional, 0..500 chars)
 //      - color:         string    (required, enum: yellow|green|blue|pink|orange)
-//      - note:          string    (optional, 0..10000 chars)                    - Linked clinical note
-//      - notebookId:    string    (optional, 0..128 chars, "" = unassigned)     - Linked study notebook ID
-//      - entryType:     string    (optional, enum: highlight|manual)            - PDF highlight vs manual note
-//      - createdAt:     timestamp (required, immutable on update if present)    - Creation timestamp
-//      - updatedAt:     timestamp (required)                                    - Last edit timestamp
+//      - note:          string    (optional, 0..10000 chars)
+//      - notebookId:    string    (optional, 0..128 chars, "" = unassigned)
+//      - entryType:     string    (optional, enum: highlight|manual)
+//      - createdAt:     timestamp (required, immutable on update if present)
+//      - updatedAt:     timestamp (required)
 //
-// 4. Collection: users/{uid}/notebooks/{notebookId}  (Stage 3)
+// 6. Collection: users/{uid}/notebooks/{notebookId}
 //    Document ID: notebook ID (1..128 chars)
+//    Access: Owner (`request.auth.uid == uid`) AND active `student` (or Admin)
 //    Fields (hasOnly):
-//      - name:          string    (required, 1..100 chars)                      - Notebook title
-//      - description:   string    (optional, 0..300 chars)                      - Notebook description
+//      - name:          string    (required, 1..100 chars)
+//      - description:   string    (optional, 0..300 chars)
 //      - color:         string    (required, enum: yellow|green|blue|pink|orange)
-//      - createdAt:     timestamp (required, immutable on update if present)    - Creation timestamp
-//      - updatedAt:     timestamp (required)                                    - Last edit timestamp
+//      - createdAt:     timestamp (required, immutable on update if present)
+//      - updatedAt:     timestamp (required)
 //
 // ===============================================================
 
@@ -56,7 +93,7 @@ service cloud.firestore {
   match /databases/{database}/documents {
 
     // ===============================================================
-    // Helper Functions
+    // Helper Functions — Authentication, Authority & Ownership
     // ===============================================================
 
     // Check if the request comes from an authenticated Firebase Auth user
@@ -64,15 +101,59 @@ service cloud.firestore {
       return request.auth != null;
     }
 
-    // Strict per-UID ownership check.
-    // OPTIONAL SINGLE-ACCOUNT LOCK:
-    // Because this is a personal study app, if you want to restrict the entire
-    // database to ONLY your single Google/Firebase UID, replace the return line with:
-    //   return isAuthenticated() && request.auth.uid == uid && request.auth.uid == 'REPLACE_WITH_YOUR_FIREBASE_UID';
-    // (You can find your UID in Firebase Console -> Authentication -> Users.)
-    function isOwner(uid) {
-      return isAuthenticated() && request.auth.uid == uid;
+    // Check if the authenticated user has a verified string email claim
+    function hasVerifiedEmail() {
+      return isAuthenticated() &&
+        request.auth.token.email_verified == true &&
+        request.auth.token.email is string &&
+        request.auth.token.email.size() > 0;
     }
+
+    // Normalized lowercase email from trusted Firebase Auth token
+    function authEmail() {
+      return request.auth.token.email.lower();
+    }
+
+    // Exclusive Admin identity (derived strictly from verified Auth token)
+    function isAdmin() {
+      return hasVerifiedEmail() &&
+        authEmail() == 'micaelalexander00@gmail.com';
+    }
+
+    // Active allowlist check: Admin OR active invited email in `allowedUsers`
+    function isAllowedUser() {
+      return isAdmin() || (
+        hasVerifiedEmail() &&
+        exists(/databases/$(database)/documents/allowedUsers/$(authEmail())) &&
+        get(/databases/$(database)/documents/allowedUsers/$(authEmail())).data.active == true
+      );
+    }
+
+    // Student or Admin check: excludes `reader` role from highlights & notebooks
+    function isStudentOrAdmin() {
+      return isAdmin() || (
+        isAllowedUser() &&
+        get(/databases/$(database)/documents/allowedUsers/$(authEmail())).data.role == 'student'
+      );
+    }
+
+    // Strict per-UID ownership + active access (even Admin cannot access another UID)
+    function isOwnerAllowed(uid) {
+      return isAuthenticated() &&
+        request.auth.uid == uid &&
+        isAllowedUser();
+    }
+
+    // Strict per-UID ownership + student/admin role (even Admin cannot access another UID)
+    function isOwnerStudent(uid) {
+      return isAuthenticated() &&
+        request.auth.uid == uid &&
+        isStudentOrAdmin();
+    }
+
+    // ===============================================================
+    // Helper Functions — Schema & Type Validation
+    // ===============================================================
 
     // Verify document contains ONLY allowed fields (prevents schema pollution)
     function hasOnlyAllowedFields(data, fields) {
@@ -97,6 +178,13 @@ service cloud.firestore {
     // Validate an integer within [minVal, maxVal]
     function isValidInt(val, minVal, maxVal) {
       return val is int && val >= minVal && val <= maxVal;
+    }
+
+    // Validate normalized lowercase email format (3..160 chars)
+    function isValidNormalizedEmail(email) {
+      return isValidString(email, 3, 160) &&
+        email == email.lower() &&
+        email.matches('^[a-z0-9._%+-]+@[a-z0-9.-]+\\.[a-z]{2,}$');
     }
 
     // Safely validate a single tag element at `index` (short-circuits when index >= size)
@@ -124,11 +212,50 @@ service cloud.firestore {
     // Domain Validators (invoked on BOTH create and update)
     // ===============================================================
 
+    function isValidAllowedUser(data, emailId) {
+      return isValidNormalizedEmail(emailId) &&
+        emailId != 'micaelalexander00@gmail.com' &&
+        hasOnlyAllowedFields(data, [
+          'email',
+          'displayName',
+          'role',
+          'active',
+          'notes',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        hasRequiredFields(data, [
+          'email',
+          'role',
+          'active',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.email is string &&
+        data.email == emailId &&
+        isValidOptionalString(data, 'displayName', 0, 100) &&
+        data.role is string &&
+        data.role in ['student', 'reader'] &&
+        data.active is bool &&
+        isValidOptionalString(data, 'notes', 0, 300) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
     function isValidPreferences(data) {
       return hasOnlyAllowedFields(data, ['driveFolderId', 'driveFolderName', 'updatedAt']) &&
         hasRequiredFields(data, ['driveFolderId', 'driveFolderName', 'updatedAt']) &&
         isValidString(data.driveFolderId, 0, 128) &&
         isValidString(data.driveFolderName, 0, 200) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidUserProfile(data) {
+      return hasOnlyAllowedFields(data, ['displayName', 'studyFocus', 'bio', 'updatedAt']) &&
+        hasRequiredFields(data, ['updatedAt']) &&
+        isValidOptionalString(data, 'displayName', 0, 100) &&
+        isValidOptionalString(data, 'studyFocus', 0, 120) &&
+        isValidOptionalString(data, 'bio', 0, 400) &&
         data.updatedAt is timestamp;
     }
 
@@ -215,55 +342,89 @@ service cloud.firestore {
     // Collection Rules
     // ===============================================================
 
+    // Allowlist for exclusive access control (managed solely by Admin)
+    match /allowedUsers/{emailId} {
+      // Admin can inspect any invite; a verified user may ONLY read their own invite doc
+      allow get: if isAdmin() || (
+        hasVerifiedEmail() &&
+        authEmail() == emailId
+      );
+
+      // Listing all invited emails is strictly restricted to Admin (blocks PII enumeration)
+      allow list: if isAdmin();
+
+      allow create: if isAdmin() &&
+        isValidAllowedUser(request.resource.data, emailId);
+
+      allow update: if isAdmin() &&
+        isValidAllowedUser(request.resource.data, emailId) &&
+        (!('email' in resource.data) || request.resource.data.email == resource.data.email) &&
+        (!('createdAt' in resource.data) || request.resource.data.createdAt == resource.data.createdAt);
+
+      allow delete: if isAdmin() &&
+        emailId != 'micaelalexander00@gmail.com';
+    }
+
+    // Strictly isolated per-user workspace (even Admin cannot access another UID)
     match /users/{uid} {
       // Root user document is not used by the client; keep denied.
       allow read, write: if false;
 
       // 1. User preferences (strictly document ID `preferences`)
       match /settings/preferences {
-        allow read: if isOwner(uid);
-        allow create: if isOwner(uid) &&
+        allow read: if isOwnerAllowed(uid);
+        allow create: if isOwnerAllowed(uid) &&
           isValidPreferences(request.resource.data);
-        allow update: if isOwner(uid) &&
+        allow update: if isOwnerAllowed(uid) &&
           isValidPreferences(request.resource.data);
-        allow delete: if isOwner(uid);
+        allow delete: if isOwnerAllowed(uid);
       }
 
-      // 2. Reading progress & tags per PDF document
+      // 2. Exclusive user profile (strictly document ID `info`)
+      match /profile/info {
+        allow read: if isOwnerAllowed(uid);
+        allow create: if isOwnerAllowed(uid) &&
+          isValidUserProfile(request.resource.data);
+        allow update: if isOwnerAllowed(uid) &&
+          isValidUserProfile(request.resource.data);
+        allow delete: if isOwnerAllowed(uid);
+      }
+
+      // 3. Reading progress & tags per PDF document
       match /documents/{fileId} {
-        allow read: if isOwner(uid);
-        allow create: if isOwner(uid) &&
+        allow read: if isOwnerAllowed(uid);
+        allow create: if isOwnerAllowed(uid) &&
           isValidDocumentProgress(request.resource.data, fileId);
-        allow update: if isOwner(uid) &&
+        allow update: if isOwnerAllowed(uid) &&
           isValidDocumentProgress(request.resource.data, fileId);
-        allow delete: if isOwner(uid);
+        allow delete: if isOwnerAllowed(uid);
       }
 
-      // 3. Highlights & linked/manual notes (Stage 2 + Stage 3)
+      // 4. Highlights & linked/manual notes (`student` or Admin only; `reader` blocked)
       match /highlights/{highlightId} {
-        allow read: if isOwner(uid);
-        allow create: if isOwner(uid) &&
+        allow read: if isOwnerStudent(uid);
+        allow create: if isOwnerStudent(uid) &&
           isValidString(highlightId, 1, 128) &&
           isValidHighlight(request.resource.data);
-        allow update: if isOwner(uid) &&
+        allow update: if isOwnerStudent(uid) &&
           isValidString(highlightId, 1, 128) &&
           isValidHighlight(request.resource.data) &&
           (!('createdAt' in resource.data) || request.resource.data.createdAt == resource.data.createdAt) &&
           (!('fileId' in resource.data) || request.resource.data.fileId == resource.data.fileId);
-        allow delete: if isOwner(uid);
+        allow delete: if isOwnerStudent(uid);
       }
 
-      // 4. Custom study notebooks ("Cadernos", Stage 3)
+      // 5. Custom study notebooks (`student` or Admin only; `reader` blocked)
       match /notebooks/{notebookId} {
-        allow read: if isOwner(uid);
-        allow create: if isOwner(uid) &&
+        allow read: if isOwnerStudent(uid);
+        allow create: if isOwnerStudent(uid) &&
           isValidString(notebookId, 1, 128) &&
           isValidNotebook(request.resource.data);
-        allow update: if isOwner(uid) &&
+        allow update: if isOwnerStudent(uid) &&
           isValidString(notebookId, 1, 128) &&
           isValidNotebook(request.resource.data) &&
           (!('createdAt' in resource.data) || request.resource.data.createdAt == resource.data.createdAt);
-        allow delete: if isOwner(uid);
+        allow delete: if isOwnerStudent(uid);
       }
     }
 

@@ -9,6 +9,18 @@
 
 export const STORAGE_CONFIG_KEY = 'man_public_config_v1';
 
+export const ADMIN_EMAIL = 'micaelalexander00@gmail.com';
+export const SHARED_DRIVE_FOLDER_ID = '10M1Sp70Kd6CYWg-wPu1oIbbHVbeXJlYr';
+export const SHARED_DRIVE_FOLDER_NAME = 'Livros de nutrição';
+
+export function normalizeEmail(email = '') {
+  return String(email || '').trim().toLowerCase();
+}
+
+export function isAdminEmail(email = '') {
+  return normalizeEmail(email) === ADMIN_EMAIL;
+}
+
 export const DEFAULT_PUBLIC_CONFIG = {
   firebaseConfig: {
     apiKey: 'AIzaSyD175tOARmz4zT3Q0DczBQqtDp0eWbNUUk',
@@ -19,8 +31,8 @@ export const DEFAULT_PUBLIC_CONFIG = {
     appId: '1:597704263607:web:d50704f8d6a6b170584a32',
   },
   googleClientId: '597704263607-94ms6ejplbbb64u991a00ofca05r5qm0.apps.googleusercontent.com',
-  driveFolderId: '',
-  driveFolderName: '',
+  driveFolderId: SHARED_DRIVE_FOLDER_ID,
+  driveFolderName: SHARED_DRIVE_FOLDER_NAME,
 };
 
 /**

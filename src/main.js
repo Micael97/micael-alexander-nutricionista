@@ -11,6 +11,10 @@ import {
   saveAppConfig,
   isFirebaseConfigured,
   isGoogleDriveConfigured,
+  ADMIN_EMAIL,
+  SHARED_DRIVE_FOLDER_ID,
+  SHARED_DRIVE_FOLDER_NAME,
+  isAdminEmail,
 } from './config/appConfig.js';
 import {
   initFirebaseService,
@@ -18,6 +22,13 @@ import {
   signOutUser,
   loadUserPreferences,
   saveUserPreferences,
+  loadUserProfile,
+  saveUserProfile,
+  checkUserAccess,
+  subscribeAllowedUsers,
+  upsertAllowedUser,
+  toggleAllowedUserActive,
+  deleteAllowedUser,
   loadAllDocumentProgress,
   saveDocumentProgress,
   subscribeUserHighlights,
@@ -70,6 +81,7 @@ import {
   openDocumentTagsModal,
 } from './ui/highlightModal.js';
 import { openNoteStudioModal } from './ui/noteStudio.js';
+import { openAdminUsersModal, openUserProfileModal } from './ui/accessControlModal.js';
 import {
   loadRichNote,
   saveRichNote,
@@ -77,10 +89,10 @@ import {
   listRichNoteMeta,
 } from './services/richNoteStorage.js';
 
-const LOCAL_PROGRESS_KEY = 'man_local_progress_v1';
-const LOCAL_HIGHLIGHTS_KEY = 'man_local_highlights_v1';
-const LOCAL_NOTEBOOKS_KEY = 'man_local_notebooks_v1';
-const LOCAL_TRASH_KEY = 'man_local_trash_v1';
+const LEGACY_PROGRESS_KEY = 'man_local_progress_v1';
+const LEGACY_HIGHLIGHTS_KEY = 'man_local_highlights_v1';
+const LEGACY_NOTEBOOKS_KEY = 'man_local_notebooks_v1';
+const LEGACY_TRASH_KEY = 'man_local_trash_v1';
 
 const initialConfig = loadAppConfig();
 
@@ -89,9 +101,15 @@ const state = {
   config: initialConfig,
   firebaseReady: false,
   user: null,
+  accessStatus: isFirebaseConfigured(initialConfig) ? 'checking' : 'unauthenticated', // 'checking' | 'unauthenticated' | 'allowed' | 'denied'
+  accessReason: '',
+  userRole: 'none', // 'none' | 'admin' | 'student' | 'reader'
+  isAdmin: false,
+  userProfile: null,
+  allowedUsers: [],
   driveConnected: false,
   driveExpired: false,
-  files: loadCachedDriveCatalog(initialConfig.driveFolderId),
+  files: [],
   localSessionFiles: [],
   cachedPdfIds: new Set(),
   coversMap: {},
@@ -100,12 +118,12 @@ const state = {
   indexingState: null, // { fileId, currentPage, totalPages, percent, stage }
   loadingFiles: false,
   filesError: '',
-  progressMap: loadLocalProgressMap(),
+  progressMap: {},
   cloudHighlights: [],
-  localHighlights: loadLocalHighlights(),
+  localHighlights: [],
   cloudNotebooks: [],
-  localNotebooks: loadLocalNotebooks(),
-  localTrash: loadLocalTrash(),
+  localNotebooks: [],
+  localTrash: [],
   pendingOpenAfterReconnect: null, // { file, targetPage }
 };
 
@@ -115,6 +133,7 @@ const localPdfBytesMap = new Map();
 let progressSaveTimer = null;
 let unsubscribeHighlights = null;
 let unsubscribeNotebooks = null;
+let unsubscribeAllowedUsers = null;
 let activeIndexAbortController = null;
 let rulesWarningShown = false;
 
@@ -125,6 +144,10 @@ const reconnectBanner = document.getElementById('drive-reconnect-banner');
 const reconnectDetail = document.getElementById('drive-reconnect-detail');
 const btnReconnectGlobal = document.getElementById('btn-reconnect-drive-global');
 const btnOpenSetup = document.getElementById('btn-open-setup');
+const btnOpenAdminUsers = document.getElementById('btn-open-admin-users');
+const accessGateEl = document.getElementById('access-gate-overlay');
+const desktopNavEl = document.querySelector('.desktop-nav');
+const mobileNavEl = document.getElementById('mobile-nav');
 const modalRoot = document.getElementById('modal-root');
 const toastRoot = document.getElementById('toast-root');
 
@@ -134,75 +157,73 @@ const panels = {
   notebook: document.getElementById('panel-notebook'),
 };
 
-function loadLocalProgressMap() {
+function getScopedStorageKey(prefix, uid = state.user?.uid) {
+  return uid ? `${prefix}_u_${uid}` : '';
+}
+
+function readScopedJson(prefix, legacyKey, fallback, uid, allowLegacyMigration = false) {
+  const key = getScopedStorageKey(prefix, uid);
+  if (!key) return fallback;
   try {
-    const raw = window.localStorage.getItem(LOCAL_PROGRESS_KEY);
-    return raw ? JSON.parse(raw) : {};
+    const raw = window.localStorage.getItem(key);
+    if (raw !== null) return JSON.parse(raw);
+    if (allowLegacyMigration && legacyKey) {
+      const legacyRaw = window.localStorage.getItem(legacyKey);
+      if (legacyRaw !== null) {
+        window.localStorage.setItem(key, legacyRaw);
+        return JSON.parse(legacyRaw);
+      }
+    }
   } catch {
-    return {};
+    // ignora
   }
+  return fallback;
+}
+
+function writeScopedJson(prefix, value, uid = state.user?.uid) {
+  const key = getScopedStorageKey(prefix, uid);
+  if (!key) return;
+  try {
+    window.localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // ignora
+  }
+}
+
+function loadLocalProgressMap(uid = state.user?.uid, migrate = state.isAdmin) {
+  const parsed = readScopedJson('man_progress_v2', LEGACY_PROGRESS_KEY, {}, uid, migrate);
+  return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
 }
 
 function saveLocalProgressMap(map) {
-  try {
-    window.localStorage.setItem(LOCAL_PROGRESS_KEY, JSON.stringify(map));
-  } catch {
-    // ignora
-  }
+  writeScopedJson('man_progress_v2', map);
 }
 
-function loadLocalHighlights() {
-  try {
-    const raw = window.localStorage.getItem(LOCAL_HIGHLIGHTS_KEY);
-    const parsed = raw ? JSON.parse(raw) : [];
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
-  }
+function loadLocalHighlights(uid = state.user?.uid, migrate = state.isAdmin) {
+  const parsed = readScopedJson('man_highlights_v2', LEGACY_HIGHLIGHTS_KEY, [], uid, migrate);
+  return Array.isArray(parsed) ? parsed : [];
 }
 
 function saveLocalHighlights(items) {
-  try {
-    window.localStorage.setItem(LOCAL_HIGHLIGHTS_KEY, JSON.stringify(items));
-  } catch {
-    // ignora
-  }
+  writeScopedJson('man_highlights_v2', items);
 }
 
-function loadLocalNotebooks() {
-  try {
-    const raw = window.localStorage.getItem(LOCAL_NOTEBOOKS_KEY);
-    const parsed = raw ? JSON.parse(raw) : [];
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
-  }
+function loadLocalNotebooks(uid = state.user?.uid, migrate = state.isAdmin) {
+  const parsed = readScopedJson('man_notebooks_v2', LEGACY_NOTEBOOKS_KEY, [], uid, migrate);
+  return Array.isArray(parsed) ? parsed : [];
 }
 
 function saveLocalNotebooks(items) {
-  try {
-    window.localStorage.setItem(LOCAL_NOTEBOOKS_KEY, JSON.stringify(items));
-  } catch {
-    // ignora
-  }
+  writeScopedJson('man_notebooks_v2', items);
 }
 
-function loadLocalTrash() {
-  try {
-    const raw = window.localStorage.getItem(LOCAL_TRASH_KEY);
-    const parsed = raw ? JSON.parse(raw) : [];
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
-  }
+function loadLocalTrash(uid = state.user?.uid, migrate = state.isAdmin) {
+  const parsed = readScopedJson('man_trash_v2', LEGACY_TRASH_KEY, [], uid, migrate);
+  return Array.isArray(parsed) ? parsed : [];
 }
 
 function saveLocalTrash(items) {
-  try {
-    window.localStorage.setItem(LOCAL_TRASH_KEY, JSON.stringify(items.slice(0, 80)));
-  } catch {
-    // ignora
-  }
+  writeScopedJson('man_trash_v2', (items || []).slice(0, 80));
 }
 
 function getAllHighlights() {
@@ -293,6 +314,134 @@ function updateReconnectBanner() {
   }
 }
 
+function canCurrentUserAnnotate() {
+  return state.accessStatus === 'allowed' && (state.userRole === 'admin' || state.userRole === 'student');
+}
+
+function getEffectiveDriveFolderId() {
+  // Modo A: convidados sempre acessam exclusivamente a pasta compartilhada principal em somente leitura
+  if (!state.isAdmin) {
+    return SHARED_DRIVE_FOLDER_ID;
+  }
+  return state.config.driveFolderId || SHARED_DRIVE_FOLDER_ID;
+}
+
+function renderAccessGate() {
+  if (!accessGateEl) return;
+
+  const isAllowed = state.accessStatus === 'allowed';
+  const showGate = !isAllowed;
+  accessGateEl.classList.toggle('is-hidden', !showGate);
+
+  // Oculta abas, navegação e botões administrativos quando acesso não está liberado
+  const showNotebookTab = isAllowed && canCurrentUserAnnotate();
+  btnOpenAdminUsers?.classList.toggle('is-hidden', !(isAllowed && state.isAdmin));
+  btnOpenSetup?.classList.toggle('is-hidden', !(isAllowed && state.isAdmin));
+  desktopNavEl?.classList.toggle('is-hidden', !isAllowed);
+  mobileNavEl?.classList.toggle('is-hidden', !isAllowed);
+
+  document.querySelectorAll('[data-tab="notebook"]').forEach((btn) => {
+    btn.classList.toggle('is-hidden', !showNotebookTab);
+  });
+
+  if (showGate) {
+    appShell?.classList.remove('is-reader-fullscreen');
+    for (const el of Object.values(panels)) {
+      if (el) {
+        el.hidden = true;
+        el.classList.remove('is-active');
+      }
+    }
+  } else {
+    if (state.activeTab === 'notebook' && !showNotebookTab) {
+      state.activeTab = 'library';
+    }
+    for (const [key, el] of Object.entries(panels)) {
+      const active = key === state.activeTab;
+      el.hidden = !active;
+      el.classList.toggle('is-active', active);
+    }
+  }
+
+  readerView.setCanAnnotate(showNotebookTab);
+
+  if (!showGate) {
+    accessGateEl.innerHTML = '';
+    return;
+  }
+
+  if (state.accessStatus === 'checking') {
+    accessGateEl.innerHTML = `
+      <div class="access-gate__card">
+        <div class="spinner spinner--dark" style="margin: 0 auto;" aria-hidden="true"></div>
+        <h2>Verificando seu acesso...</h2>
+        <p>Validando credenciais e permissões exclusivas no Firebase.</p>
+      </div>
+    `;
+    return;
+  }
+
+  if (state.accessStatus === 'denied') {
+    const isPaused = state.accessReason === 'paused';
+    const userEmail = state.user?.email || '';
+    accessGateEl.innerHTML = `
+      <div class="access-gate__card">
+        <div class="access-gate__badge access-gate__badge--denied">🔒 Acesso Exclusivo</div>
+        <h2>${isPaused ? 'Seu acesso está temporariamente pausado' : 'Conta ainda não autorizada'}</h2>
+        <p>
+          Você entrou como <strong>${escapeHtml(userEmail)}</strong>.<br />
+          ${
+            isPaused
+              ? 'O administrador pausou temporariamente esta conta. Fale com <strong>Micael Alexander</strong> para reativar.'
+              : 'Este espaço de estudos é exclusivo para usuários cadastrados por <strong>Micael Alexander Nutricionista</strong>.'
+          }
+        </p>
+        <div class="access-gate__actions">
+          <button type="button" class="btn btn--primary" id="btn-gate-retry-check">Verificar novamente</button>
+          <button type="button" class="btn btn--secondary" id="btn-gate-signout">Sair / Trocar conta</button>
+        </div>
+      </div>
+    `;
+
+    accessGateEl.querySelector('#btn-gate-signout')?.addEventListener('click', handleSignOut);
+    accessGateEl.querySelector('#btn-gate-retry-check')?.addEventListener('click', async () => {
+      if (state.user) {
+        await evaluateAndHydrateUser(state.user);
+      }
+    });
+    return;
+  }
+
+  // Estado não autenticado (Login obrigatório para perfil e notas exclusivas)
+  accessGateEl.innerHTML = `
+    <div class="access-gate__card">
+      <img src="./assets/icons/icon.svg" alt="" class="access-gate__logo" width="52" height="52" />
+      <div class="access-gate__badge">Micael Alexander · Nutricionista</div>
+      <h2>Estudos de Nutrição com Perfil Exclusivo</h2>
+      <p>
+        Entre com sua conta Google autorizada para acessar os livros de estudo. Cada usuário possui
+        <strong>perfil, progresso de leitura, grifos e caderno 100% privados</strong> — ninguém tem acesso às notas de ninguém.
+      </p>
+      <div class="access-gate__actions">
+        <button type="button" id="btn-gate-google-login" class="gsi-material-button">
+          <svg version="1.1" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" class="gsi-icon" aria-hidden="true">
+            <path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"/>
+            <path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"/>
+            <path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"/>
+            <path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l7.98 6.19C6.51 42.62 14.62 48 24 48z"/>
+          </svg>
+          <span>Entrar com Google</span>
+        </button>
+      </div>
+      <p class="form-hint" style="margin-top: 6px;">
+        Acesso restrito a e-mails autorizados pelo administrador.
+      </p>
+    </div>
+  `;
+
+  accessGateEl.querySelector('#btn-gate-google-login')?.addEventListener('click', handleFirebaseLogin);
+}
+
 function renderHeaderAuth() {
   if (!state.firebaseReady) {
     headerAuthSlot.innerHTML = '';
@@ -315,22 +464,27 @@ function renderHeaderAuth() {
     return;
   }
 
-  const displayName = state.user.displayName || state.user.email || 'Estudante';
+  const displayName = state.userProfile?.displayName || state.user.displayName || state.user.email || 'Estudante';
   const initial = displayName.trim().charAt(0).toUpperCase() || 'M';
+  const roleBadge = state.isAdmin ? 'Admin' : state.userRole === 'reader' ? 'Leitor' : '';
   const avatarHtml = state.user.photoURL
     ? `<img src="${escapeHtml(state.user.photoURL)}" alt="" class="user-chip__avatar" referrerpolicy="no-referrer" />`
     : `<span class="user-chip__avatar" aria-hidden="true">${escapeHtml(initial)}</span>`;
 
   headerAuthSlot.innerHTML = `
     <div class="user-chip" title="${escapeHtml(state.user.email || displayName)}">
-      ${avatarHtml}
-      <span class="user-chip__name">${escapeHtml(displayName.split(' ')[0])}</span>
+      <button type="button" id="btn-header-profile" class="user-chip__profile-btn" title="Abrir Meu Perfil Exclusivo">
+        ${avatarHtml}
+        <span class="user-chip__name">${escapeHtml(displayName.split(' ')[0])}</span>
+        ${roleBadge ? `<span class="user-chip__role">${escapeHtml(roleBadge)}</span>` : ''}
+      </button>
       <button type="button" id="btn-header-signout" class="user-chip__signout" title="Sair da conta" aria-label="Sair da conta">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
       </button>
     </div>
   `;
 
+  headerAuthSlot.querySelector('#btn-header-profile')?.addEventListener('click', openProfileModal);
   headerAuthSlot.querySelector('#btn-header-signout')?.addEventListener('click', handleSignOut);
 }
 
@@ -339,10 +493,13 @@ function buildViewState() {
     firebaseReady: state.firebaseReady,
     driveConfigured: isGoogleDriveConfigured(state.config),
     user: state.user,
+    userRole: state.userRole,
+    isAdmin: state.isAdmin,
+    userProfile: state.userProfile,
     driveConnected: state.driveConnected,
     driveExpired: state.driveExpired,
-    folderId: state.config.driveFolderId,
-    folderName: state.config.driveFolderName,
+    folderId: getEffectiveDriveFolderId(),
+    folderName: state.isAdmin ? state.config.driveFolderName || SHARED_DRIVE_FOLDER_NAME : SHARED_DRIVE_FOLDER_NAME,
     files: state.files,
     localSessionFiles: state.localSessionFiles,
     cachedPdfIds: state.cachedPdfIds,
@@ -360,15 +517,21 @@ function buildViewState() {
 }
 
 function renderAllViews() {
-  const viewState = buildViewState();
+  renderAccessGate();
   renderHeaderAuth();
   updateReconnectBanner();
+  if (state.accessStatus !== 'allowed') return;
+  const viewState = buildViewState();
   libraryView.render(viewState);
-  notebookView.render(viewState);
+  if (canCurrentUserAnnotate()) {
+    notebookView.render(viewState);
+  }
   syncHighlightsToReader();
 }
 
 function switchTab(tabName) {
+  if (state.accessStatus !== 'allowed') return;
+  if (tabName === 'notebook' && !canCurrentUserAnnotate()) return;
   if (!panels[tabName]) return;
   state.activeTab = tabName;
 
@@ -393,12 +556,42 @@ function switchTab(tabName) {
 async function handleFirebaseLogin() {
   try {
     await signInWithGoogle();
-    showToast('Login realizado com sucesso.', 'success');
   } catch (err) {
     if (err?.code === 'auth/popup-closed-by-user') return;
     console.error('[main] Erro login Firebase:', err);
     showToast(err?.message || 'Não foi possível entrar com o Google.', 'error');
   }
+}
+
+function clearUserSessionData() {
+  if (unsubscribeHighlights) {
+    unsubscribeHighlights();
+    unsubscribeHighlights = null;
+  }
+  if (unsubscribeNotebooks) {
+    unsubscribeNotebooks();
+    unsubscribeNotebooks = null;
+  }
+  if (unsubscribeAllowedUsers) {
+    unsubscribeAllowedUsers();
+    unsubscribeAllowedUsers = null;
+  }
+  state.indexingState = null;
+  state.userRole = 'none';
+  state.isAdmin = false;
+  state.userProfile = null;
+  state.allowedUsers = [];
+  state.cloudHighlights = [];
+  state.localHighlights = [];
+  state.cloudNotebooks = [];
+  state.localNotebooks = [];
+  state.localTrash = [];
+  state.progressMap = {};
+  state.richNoteMeta = {};
+  state.files = [];
+  state.driveConnected = false;
+  state.driveExpired = false;
+  state.pendingOpenAfterReconnect = null;
 }
 
 async function handleSignOut() {
@@ -407,21 +600,12 @@ async function handleSignOut() {
       activeIndexAbortController.abort();
       activeIndexAbortController = null;
     }
-    if (unsubscribeHighlights) {
-      unsubscribeHighlights();
-      unsubscribeHighlights = null;
-    }
-    if (unsubscribeNotebooks) {
-      unsubscribeNotebooks();
-      unsubscribeNotebooks = null;
-    }
+    clearUserSessionData();
     await signOutUser();
-    state.indexingState = null;
-    state.cloudHighlights = [];
-    state.cloudNotebooks = [];
-    state.driveConnected = false;
-    state.driveExpired = false;
-    showToast('Você saiu da conta. Seus livros indexados e capas continuam salvos neste dispositivo.', 'info');
+    state.user = null;
+    state.accessStatus = 'unauthenticated';
+    state.accessReason = '';
+    showToast('Você saiu da conta com segurança.', 'info');
     renderAllViews();
   } catch (err) {
     showToast(err?.message || 'Erro ao sair.', 'error');
@@ -433,8 +617,9 @@ function getDriveHintEmail() {
 }
 
 async function handleConnectOrReconnectDrive({ interactive = true, silent = false } = {}) {
+  if (state.accessStatus !== 'allowed') return false;
   if (!isGoogleDriveConfigured(state.config)) {
-    if (!silent) openConfigModal();
+    if (!silent && state.isAdmin) openConfigModal();
     return false;
   }
 
@@ -457,7 +642,7 @@ async function handleConnectOrReconnectDrive({ interactive = true, silent = fals
       await openDrivePdf(pending.file, pending.targetPage);
     }
 
-    if (state.config.driveFolderId) {
+    if (getEffectiveDriveFolderId()) {
       await refreshDriveFiles();
     } else {
       renderAllViews();
@@ -477,7 +662,8 @@ async function handleConnectOrReconnectDrive({ interactive = true, silent = fals
 }
 
 async function refreshDriveFiles({ interactiveOnExpired = false } = {}) {
-  if (!state.config.driveFolderId) {
+  const effectiveFolderId = getEffectiveDriveFolderId();
+  if (!effectiveFolderId || state.accessStatus !== 'allowed') {
     renderAllViews();
     return;
   }
@@ -492,36 +678,43 @@ async function refreshDriveFiles({ interactiveOnExpired = false } = {}) {
       interactive: interactiveOnExpired,
       hint: getDriveHintEmail(),
     };
-    const folderInfo = await getDriveFolderInfo(state.config.driveFolderId, authOpts).catch(() => null);
-    const resolvedFolderName = folderInfo?.name || state.config.driveFolderName || '';
+    const folderInfo = await getDriveFolderInfo(effectiveFolderId, authOpts).catch(() => null);
+    const resolvedFolderName =
+      folderInfo?.name ||
+      (state.isAdmin ? state.config.driveFolderName : SHARED_DRIVE_FOLDER_NAME) ||
+      SHARED_DRIVE_FOLDER_NAME;
 
+    // Modo A: convidados veem apenas a pasta compartilhada; Admin também vê suas pastas extras da faculdade
     const files = await listStudyLibraryPdfs(
-      state.config.driveFolderId,
+      effectiveFolderId,
       {
         mainFolderName: resolvedFolderName,
-        includeExternalStudyFolders: true,
+        includeExternalStudyFolders: state.isAdmin,
       },
       authOpts
     );
 
-    if (folderInfo?.name && folderInfo.name !== state.config.driveFolderName) {
+    if (state.isAdmin && folderInfo?.name && folderInfo.name !== state.config.driveFolderName) {
       state.config = saveAppConfig({ driveFolderName: folderInfo.name });
       if (state.user) {
         saveUserPreferences(state.user.uid, {
-          driveFolderId: state.config.driveFolderId,
+          driveFolderId: effectiveFolderId,
           driveFolderName: folderInfo.name,
         }).catch(() => {});
       }
     }
 
     state.files = files;
-    saveCachedDriveCatalog(state.config.driveFolderId, files);
+    saveCachedDriveCatalog(`${effectiveFolderId}_${state.user?.uid || 'pub'}`, files);
     state.driveConnected = hasValidAccessToken();
     state.driveExpired = false;
   } catch (err) {
     if (err instanceof DriveAuthError && (err.code === 'AUTH_EXPIRED' || err.code === 'NOT_AUTHENTICATED')) {
       state.driveConnected = false;
       state.driveExpired = true;
+    } else if (err?.status === 404 || err?.status === 403) {
+      state.filesError =
+        'Sua conta Google ainda não tem permissão de leitura na pasta "Livros de nutrição". Peça ao administrador para compartilhar a pasta como Leitor.';
     } else {
       state.filesError = err?.message || 'Erro ao consultar arquivos da pasta no Drive.';
     }
@@ -1000,10 +1193,11 @@ async function handleRestoreFromTrash(trashItem) {
 
   // Preserva conteúdo rico/S-Pen se a nota restaurada tinha dados no IndexedDB
   if (isManual && newId && trashItem.id && trashItem.id !== newId) {
-    const oldRich = await loadRichNote(trashItem.id);
+    const uid = state.user?.uid || '';
+    const oldRich = await loadRichNote(trashItem.id, uid, state.isAdmin);
     if (oldRich) {
-      await saveRichNote(newId, oldRich);
-      state.richNoteMeta = await listRichNoteMeta();
+      await saveRichNote(newId, oldRich, uid);
+      state.richNoteMeta = await listRichNoteMeta(uid, state.isAdmin);
     }
   }
 
@@ -1014,10 +1208,11 @@ async function handleRestoreFromTrash(trashItem) {
 }
 
 function handlePermanentDeleteTrash(trashId) {
+  const uid = state.user?.uid || '';
   state.localTrash = state.localTrash.filter((t) => t.id !== trashId);
   saveLocalTrash(state.localTrash);
   deleteRichNote(trashId)
-    .then(() => listRichNoteMeta())
+    .then(() => listRichNoteMeta(uid, state.isAdmin))
     .then((meta) => {
       state.richNoteMeta = meta || {};
       renderAllViews();
@@ -1027,11 +1222,12 @@ function handlePermanentDeleteTrash(trashId) {
 }
 
 function handleEmptyTrash() {
+  const uid = state.user?.uid || '';
   const idsToDelete = state.localTrash.map((t) => t.id);
   state.localTrash = [];
   saveLocalTrash([]);
   Promise.all(idsToDelete.map((id) => deleteRichNote(id)))
-    .then(() => listRichNoteMeta())
+    .then(() => listRichNoteMeta(uid, state.isAdmin))
     .then((meta) => {
       state.richNoteMeta = meta || {};
       renderAllViews();
@@ -1041,6 +1237,9 @@ function handleEmptyTrash() {
 }
 
 async function persistCreateNotebook({ name, description = '', color = 'green' }, { selectInNotebookView = true } = {}) {
+  if (!canCurrentUserAnnotate()) {
+    throw new Error('Seu perfil é Somente Leitor.');
+  }
   const id = generateNotebookId();
   const nowSec = Math.floor(Date.now() / 1000);
   const createdNb = {
@@ -1077,6 +1276,7 @@ async function persistCreateNotebook({ name, description = '', color = 'green' }
 }
 
 async function persistUpdateNotebook(notebook, { name, description, color }) {
+  if (!canCurrentUserAnnotate()) return;
   const isCloud = state.cloudNotebooks.some((n) => n.id === notebook.id);
   if (state.user && isCloud) {
     try {
@@ -1099,6 +1299,7 @@ async function persistUpdateNotebook(notebook, { name, description, color }) {
 }
 
 async function persistDeleteNotebook(notebookId) {
+  if (!canCurrentUserAnnotate()) return;
   const isCloud = state.cloudNotebooks.some((n) => n.id === notebookId);
   if (state.user && isCloud) {
     await deleteNotebook(state.user.uid, notebookId);
@@ -1117,6 +1318,7 @@ async function persistDeleteNotebook(notebookId) {
 }
 
 function handleOpenCreateHighlightModal(draft) {
+  if (!canCurrentUserAnnotate()) return;
   openHighlightModal(modalRoot, {
     mode: 'create',
     draft,
@@ -1129,6 +1331,8 @@ function handleOpenCreateHighlightModal(draft) {
 }
 
 function handleOpenCreateManualNoteModal(defaultNotebookId = '') {
+  if (!canCurrentUserAnnotate()) return;
+  const uid = state.user?.uid || '';
   openNoteStudioModal(modalRoot, {
     mode: 'create',
     defaultNotebookId,
@@ -1151,15 +1355,19 @@ function handleOpenCreateManualNoteModal(defaultNotebookId = '') {
         { color, note: plainText, notebookId, selectedText: title, entryType: 'manual' }
       );
       if (noteId) {
-        await saveRichNote(noteId, {
-          htmlContent,
-          inkStrokes,
-          inkDataUrl,
-          paperStyle,
-          canvasWidth,
-          canvasHeight,
-        });
-        state.richNoteMeta = await listRichNoteMeta();
+        await saveRichNote(
+          noteId,
+          {
+            htmlContent,
+            inkStrokes,
+            inkDataUrl,
+            paperStyle,
+            canvasWidth,
+            canvasHeight,
+          },
+          uid
+        );
+        state.richNoteMeta = await listRichNoteMeta(uid, state.isAdmin);
         renderAllViews();
       }
     },
@@ -1167,8 +1375,9 @@ function handleOpenCreateManualNoteModal(defaultNotebookId = '') {
 }
 
 async function handleOpenEditManualNote(note) {
-  if (!note?.id) return;
-  const richData = await loadRichNote(note.id);
+  if (!canCurrentUserAnnotate() || !note?.id) return;
+  const uid = state.user?.uid || '';
+  const richData = await loadRichNote(note.id, uid, state.isAdmin);
   openNoteStudioModal(modalRoot, {
     mode: 'edit',
     note,
@@ -1193,15 +1402,19 @@ async function handleOpenEditManualNote(note) {
         notebookId,
         selectedText: title,
       });
-      await saveRichNote(note.id, {
-        htmlContent,
-        inkStrokes,
-        inkDataUrl,
-        paperStyle,
-        canvasWidth,
-        canvasHeight,
-      });
-      state.richNoteMeta = await listRichNoteMeta();
+      await saveRichNote(
+        note.id,
+        {
+          htmlContent,
+          inkStrokes,
+          inkDataUrl,
+          paperStyle,
+          canvasWidth,
+          canvasHeight,
+        },
+        uid
+      );
+      state.richNoteMeta = await listRichNoteMeta(uid, state.isAdmin);
       renderAllViews();
     },
     onDelete: async (hlId) => {
@@ -1211,6 +1424,7 @@ async function handleOpenEditManualNote(note) {
 }
 
 function handleOpenEditHighlightModal(highlight, fileMeta) {
+  if (!canCurrentUserAnnotate()) return;
   const isManual = highlight?.entryType === 'manual' || highlight?.fileId === '__manual__';
   if (isManual) {
     handleOpenEditManualNote(highlight);
@@ -1233,6 +1447,7 @@ function handleOpenEditHighlightModal(highlight, fileMeta) {
 }
 
 function handleOpenCreateNotebookModal() {
+  if (!canCurrentUserAnnotate()) return;
   openNotebookEditorModal(modalRoot, {
     mode: 'create',
     onSave: async (payload) => {
@@ -1242,6 +1457,7 @@ function handleOpenCreateNotebookModal() {
 }
 
 function handleOpenEditNotebookModal(notebook) {
+  if (!canCurrentUserAnnotate()) return;
   openNotebookEditorModal(modalRoot, {
     mode: 'edit',
     notebook,
@@ -1284,13 +1500,17 @@ async function handleJumpToHighlight(highlight, resolvedFileName) {
 }
 
 function openConfigModal() {
+  if (!state.isAdmin) {
+    showToast('Apenas o administrador pode alterar as configurações do app.', 'info');
+    return;
+  }
   openSetupModal(modalRoot, state.config, {
     onToast: showToast,
     onSave: async (nextConfig) => {
       const folderChanged = nextConfig.driveFolderId && nextConfig.driveFolderId !== state.config.driveFolderId;
       state.config = saveAppConfig(nextConfig);
       if (folderChanged) {
-        state.files = loadCachedDriveCatalog(state.config.driveFolderId);
+        state.files = loadCachedDriveCatalog(`${getEffectiveDriveFolderId()}_${state.user?.uid || 'pub'}`);
       }
 
       if (state.user && state.config.driveFolderId) {
@@ -1307,7 +1527,7 @@ function openConfigModal() {
       await bootstrapFirebase();
       showToast('Configurações salvas.', 'success');
 
-      if (state.driveConnected && state.config.driveFolderId) {
+      if (state.driveConnected && getEffectiveDriveFolderId()) {
         await refreshDriveFiles();
       } else {
         renderAllViews();
@@ -1316,62 +1536,137 @@ function openConfigModal() {
   });
 }
 
+function openAdminUsersPanel() {
+  if (!state.isAdmin) {
+    showToast('Apenas o administrador tem acesso à gestão de usuários.', 'error');
+    return;
+  }
+
+  openAdminUsersModal(modalRoot, {
+    users: state.allowedUsers,
+    sharedFolderId: getEffectiveDriveFolderId(),
+    onSaveUser: async (payload) => {
+      await upsertAllowedUser(payload);
+      showToast(
+        payload.isEdit ? `Usuário ${payload.email} atualizado.` : `Usuário ${payload.email} autorizado!`,
+        'success'
+      );
+    },
+    onToggleActive: async (email, nextActive) => {
+      await toggleAllowedUserActive(email, nextActive);
+      showToast(nextActive ? `Acesso de ${email} reativado.` : `Acesso de ${email} pausado.`, 'info');
+    },
+    onDeleteUser: async (email) => {
+      await deleteAllowedUser(email);
+      showToast(`Usuário ${email} removido da lista de acesso.`, 'info');
+    },
+  });
+}
+
+function openProfileModal() {
+  if (!state.user) return;
+  openUserProfileModal(modalRoot, {
+    user: state.user,
+    role: state.userRole,
+    profile: state.userProfile,
+    stats: {
+      docsRead: Object.keys(state.progressMap || {}).length,
+      highlights: getAllHighlights().length,
+      notebooks: getAllNotebooks().length,
+    },
+    onSaveProfile: async (payload) => {
+      await saveUserProfile(state.user.uid, payload);
+      state.userProfile = { ...(state.userProfile || {}), ...payload };
+      renderAllViews();
+      showToast('Perfil exclusivo atualizado.', 'success');
+    },
+    onSignOut: handleSignOut,
+  });
+}
+
 async function syncUserCloudData(user) {
-  if (!user) return;
+  if (!user || state.accessStatus !== 'allowed') return;
+
+  const canAnnotate = canCurrentUserAnnotate();
 
   if (unsubscribeHighlights) {
     unsubscribeHighlights();
     unsubscribeHighlights = null;
   }
-  unsubscribeHighlights = subscribeUserHighlights(
-    user.uid,
-    (items) => {
-      state.cloudHighlights = items;
-      renderAllViews();
-    },
-    (err) => {
-      console.warn('[main] Aviso no listener de grifos:', err?.message || err);
-    }
-  );
+  if (canAnnotate) {
+    unsubscribeHighlights = subscribeUserHighlights(
+      user.uid,
+      (items) => {
+        state.cloudHighlights = items;
+        renderAllViews();
+      },
+      (err) => {
+        console.warn('[main] Aviso no listener de grifos:', err?.message || err);
+      }
+    );
+  }
 
   if (unsubscribeNotebooks) {
     unsubscribeNotebooks();
     unsubscribeNotebooks = null;
   }
-  unsubscribeNotebooks = subscribeUserNotebooks(
-    user.uid,
-    (items) => {
-      state.cloudNotebooks = items;
-      renderAllViews();
-    },
-    (err) => {
-      if (isPermissionDeniedError(err)) {
-        console.info('[main] Aguardando publicação das regras de notebooks no Firestore.');
-      } else {
-        console.warn('[main] Aviso no listener de cadernos:', err?.message || err);
+  if (canAnnotate) {
+    unsubscribeNotebooks = subscribeUserNotebooks(
+      user.uid,
+      (items) => {
+        state.cloudNotebooks = items;
+        renderAllViews();
+      },
+      (err) => {
+        if (isPermissionDeniedError(err)) {
+          console.info('[main] Aguardando publicação das regras de notebooks no Firestore.');
+        } else {
+          console.warn('[main] Aviso no listener de cadernos:', err?.message || err);
+        }
       }
-    }
-  );
+    );
+  }
+
+  if (unsubscribeAllowedUsers) {
+    unsubscribeAllowedUsers();
+    unsubscribeAllowedUsers = null;
+  }
+  if (state.isAdmin) {
+    unsubscribeAllowedUsers = subscribeAllowedUsers(
+      (items) => {
+        state.allowedUsers = items;
+      },
+      (err) => {
+        if (isPermissionDeniedError(err)) {
+          console.info('[main] Publique o firestore.rules atualizado para gerenciar allowedUsers.');
+        }
+      }
+    );
+  }
 
   try {
-    const [prefs, cloudProgress] = await Promise.all([
-      loadUserPreferences(user.uid),
-      loadAllDocumentProgress(user.uid),
+    const [prefs, cloudProgress, profile, richMeta] = await Promise.all([
+      loadUserPreferences(user.uid).catch(() => null),
+      loadAllDocumentProgress(user.uid).catch(() => ({})),
+      loadUserProfile(user.uid).catch(() => null),
+      listRichNoteMeta(user.uid, state.isAdmin).catch(() => ({})),
     ]);
 
-    if (prefs?.driveFolderId && !state.config.driveFolderId) {
-      state.config = saveAppConfig({
-        driveFolderId: prefs.driveFolderId,
-        driveFolderName: prefs.driveFolderName || '',
-      });
-      if (state.files.length === 0) {
-        state.files = loadCachedDriveCatalog(state.config.driveFolderId);
+    state.userProfile = profile || null;
+    state.richNoteMeta = richMeta || {};
+
+    if (state.isAdmin) {
+      if (prefs?.driveFolderId && !state.config.driveFolderId) {
+        state.config = saveAppConfig({
+          driveFolderId: prefs.driveFolderId,
+          driveFolderName: prefs.driveFolderName || '',
+        });
+      } else if (!prefs?.driveFolderId && state.config.driveFolderId) {
+        saveUserPreferences(user.uid, {
+          driveFolderId: state.config.driveFolderId,
+          driveFolderName: state.config.driveFolderName || '',
+        }).catch(() => {});
       }
-    } else if (!prefs?.driveFolderId && state.config.driveFolderId) {
-      saveUserPreferences(user.uid, {
-        driveFolderId: state.config.driveFolderId,
-        driveFolderName: state.config.driveFolderName || '',
-      }).catch(() => {});
     }
 
     if (cloudProgress && Object.keys(cloudProgress).length > 0) {
@@ -1389,40 +1684,74 @@ async function syncUserCloudData(user) {
   }
 }
 
+async function evaluateAndHydrateUser(user) {
+  if (!user) {
+    clearUserSessionData();
+    state.user = null;
+    state.accessStatus = 'unauthenticated';
+    state.accessReason = '';
+    renderAllViews();
+    return;
+  }
+
+  state.user = user;
+  state.accessStatus = 'checking';
+  state.accessReason = '';
+  renderAllViews();
+
+  const access = await checkUserAccess(user);
+  // Evita corrida se o usuário deslogou enquanto verificava
+  if (!state.user || state.user.uid !== user.uid) return;
+
+  if (!access.allowed) {
+    clearUserSessionData();
+    state.user = user;
+    state.accessStatus = 'denied';
+    state.accessReason = access.reason || 'not_invited';
+    renderAllViews();
+    return;
+  }
+
+  state.accessStatus = 'allowed';
+  state.accessReason = access.reason;
+  state.userRole = access.role;
+  state.isAdmin = Boolean(access.isAdmin);
+
+  // Carrega dados locais estritamente isolados para o UID autenticado
+  const migrateLegacy = state.isAdmin;
+  state.progressMap = loadLocalProgressMap(user.uid, migrateLegacy);
+  state.localHighlights = canCurrentUserAnnotate() ? loadLocalHighlights(user.uid, migrateLegacy) : [];
+  state.localNotebooks = canCurrentUserAnnotate() ? loadLocalNotebooks(user.uid, migrateLegacy) : [];
+  state.localTrash = canCurrentUserAnnotate() ? loadLocalTrash(user.uid, migrateLegacy) : [];
+
+  const effectiveFolder = getEffectiveDriveFolderId();
+  const scopedCatalog = loadCachedDriveCatalog(`${effectiveFolder}_${user.uid}`);
+  state.files = scopedCatalog.length > 0 ? scopedCatalog : state.isAdmin ? loadCachedDriveCatalog(effectiveFolder) : [];
+
+  renderAllViews();
+  await syncUserCloudData(user);
+}
+
 async function bootstrapFirebase() {
   if (!isFirebaseConfigured(state.config)) {
     state.firebaseReady = false;
     state.user = null;
+    state.accessStatus = 'unauthenticated';
     renderAllViews();
     return;
   }
 
   try {
     const res = await initFirebaseService(state.config.firebaseConfig, async (user) => {
-      state.user = user;
       state.firebaseReady = true;
-      if (!user) {
-        if (unsubscribeHighlights) {
-          unsubscribeHighlights();
-          unsubscribeHighlights = null;
-        }
-        if (unsubscribeNotebooks) {
-          unsubscribeNotebooks();
-          unsubscribeNotebooks = null;
-        }
-        state.cloudHighlights = [];
-        state.cloudNotebooks = [];
-      }
-      renderAllViews();
-      if (user) {
-        await syncUserCloudData(user);
-      }
+      await evaluateAndHydrateUser(user);
     });
     state.firebaseReady = res.ready;
     renderAllViews();
   } catch (err) {
     console.error('[main] Erro ao inicializar Firebase:', err);
     state.firebaseReady = false;
+    state.accessStatus = 'unauthenticated';
     showToast('Erro na configuração do Firebase. Verifique o JSON em Configurações.', 'error');
     renderAllViews();
   }
@@ -1441,9 +1770,12 @@ const libraryView = createLibraryView(panels.library, {
   onOpenSearchHit: handleOpenSearchHit,
   onEditDocumentTags: handleEditDocumentTags,
   onSearchDriveFullText: async (query, { interactive = false, scope = 'all' } = {}) => {
-    if (scope === 'folder' && !state.config.driveFolderId) return [];
-    const results = await searchDriveFullText(state.config.driveFolderId, query, {
-      scope,
+    const effectiveFolderId = getEffectiveDriveFolderId();
+    // Modo A: convidados sempre pesquisam apenas dentro da pasta compartilhada
+    const effectiveScope = state.isAdmin ? scope : 'folder';
+    if (effectiveScope === 'folder' && !effectiveFolderId) return [];
+    const results = await searchDriveFullText(effectiveFolderId, query, {
+      scope: effectiveScope,
       clientId: state.config.googleClientId,
       interactive,
       hint: getDriveHintEmail(),
@@ -1460,6 +1792,7 @@ const readerView = createReaderView(panels.reader, {
     renderAllViews();
   },
   onGoToNotebook: () => {
+    if (!canCurrentUserAnnotate()) return;
     switchTab('notebook');
     renderAllViews();
   },
@@ -1472,6 +1805,7 @@ const readerView = createReaderView(panels.reader, {
   onReconnectDrive: () => handleConnectOrReconnectDrive({ interactive: true }),
   onOpenLocalFile: openLocalPdf,
   onQuickHighlight: async (draft) => {
+    if (!canCurrentUserAnnotate()) return;
     try {
       await persistNewHighlight(draft, { color: draft.color, note: '', entryType: 'highlight' });
     } catch (err) {
@@ -1536,6 +1870,7 @@ document.querySelectorAll('[data-tab]').forEach((btn) => {
 });
 
 btnOpenSetup?.addEventListener('click', openConfigModal);
+btnOpenAdminUsers?.addEventListener('click', openAdminUsersPanel);
 btnReconnectGlobal?.addEventListener('click', () => handleConnectOrReconnectDrive({ interactive: true }));
 
 onDriveAuthChange(({ connected, expired }) => {
@@ -1561,20 +1896,19 @@ if (navigator.storage && typeof navigator.storage.persist === 'function') {
   navigator.storage.persist().catch(() => {});
 }
 
-// Carrega cache offline, capas renderizadas, índice de busca e notas ricas/S-Pen na inicialização
-Promise.all([listCachedPdfIds(), loadAllPdfCovers(), listIndexedDocuments(), listRichNoteMeta()])
-  .then(([cachedIds, coversMap, indexedDocs, richNoteMeta]) => {
+// Carrega cache offline, capas renderizadas e índice de busca IndexedDB na inicialização
+Promise.all([listCachedPdfIds(), loadAllPdfCovers(), listIndexedDocuments()])
+  .then(([cachedIds, coversMap, indexedDocs]) => {
     state.cachedPdfIds = cachedIds;
     state.coversMap = coversMap || {};
     state.indexedDocs = indexedDocs || {};
-    state.richNoteMeta = richNoteMeta || {};
     renderAllViews();
   })
   .catch(() => {});
 
 // Garante reidratação do índice ao voltar para a aba (ex.: app em segundo plano no celular)
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible') {
+  if (document.visibilityState === 'visible' && state.accessStatus === 'allowed') {
     listIndexedDocuments()
       .then((indexedDocs) => {
         if (indexedDocs && Object.keys(indexedDocs).length > 0) {

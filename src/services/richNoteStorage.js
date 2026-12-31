@@ -28,7 +28,7 @@ function openDb() {
   return dbPromise;
 }
 
-export async function saveRichNote(noteId, data) {
+export async function saveRichNote(noteId, data, ownerUid = '') {
   if (!noteId) return;
   try {
     const db = await openDb();
@@ -36,6 +36,7 @@ export async function saveRichNote(noteId, data) {
       const tx = db.transaction(STORE_NOTES, 'readwrite');
       tx.objectStore(STORE_NOTES).put({
         noteId: String(noteId),
+        ownerUid: String(ownerUid || ''),
         htmlContent: String(data?.htmlContent || ''),
         inkStrokes: Array.isArray(data?.inkStrokes) ? data.inkStrokes : [],
         inkDataUrl: String(data?.inkDataUrl || ''),
@@ -52,16 +53,22 @@ export async function saveRichNote(noteId, data) {
   }
 }
 
-export async function loadRichNote(noteId) {
+export async function loadRichNote(noteId, ownerUid = '', allowLegacyUnowned = false) {
   if (!noteId) return null;
   try {
     const db = await openDb();
-    return await new Promise((resolve, reject) => {
+    const record = await new Promise((resolve, reject) => {
       const tx = db.transaction(STORE_NOTES, 'readonly');
       const req = tx.objectStore(STORE_NOTES).get(String(noteId));
       req.onsuccess = () => resolve(req.result || null);
       req.onerror = () => reject(req.error);
     });
+    if (!record) return null;
+    if (ownerUid) {
+      if (record.ownerUid && record.ownerUid !== ownerUid) return null;
+      if (!record.ownerUid && !allowLegacyUnowned) return null;
+    }
+    return record;
   } catch {
     return null;
   }
@@ -83,9 +90,9 @@ export async function deleteRichNote(noteId) {
 }
 
 /**
- * Retorna um mapa leve { [noteId]: { hasInk, hasRichHtml, inkDataUrl } } para badges nos cards.
+ * Retorna um mapa leve { [noteId]: { hasInk, hasRichHtml, inkDataUrl } } filtrado pelo UID autenticado.
  */
-export async function listRichNoteMeta() {
+export async function listRichNoteMeta(ownerUid = '', allowLegacyUnowned = false) {
   try {
     const db = await openDb();
     return await new Promise((resolve, reject) => {
@@ -95,6 +102,10 @@ export async function listRichNoteMeta() {
         const out = {};
         for (const item of req.result || []) {
           if (!item?.noteId) continue;
+          if (ownerUid) {
+            if (item.ownerUid && item.ownerUid !== ownerUid) continue;
+            if (!item.ownerUid && !allowLegacyUnowned) continue;
+          }
           const hasInk = (Array.isArray(item.inkStrokes) && item.inkStrokes.length > 0) || Boolean(item.inkDataUrl);
           const hasRichHtml = Boolean(item.htmlContent && item.htmlContent.trim().length > 0);
           out[item.noteId] = {
