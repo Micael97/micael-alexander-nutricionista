@@ -942,7 +942,7 @@
   align-items: center;
   justify-content: center;
   padding: 14px;
-  z-index: 60;
+  z-index: 90;
 }
 
 .modal-card {
@@ -2790,4 +2790,435 @@ textarea.form-control--note {
   align-items: center;
   gap: 8px;
 }
+
+/* ==========================================================================
+   Caderno de Notas — Menu Lateral estilo Samsung Notes + Abas Internas
+   ========================================================================== */
+
+.sn-layout {
+  position: relative;
+  display: flex;
+  min-height: 100%;
+  width: 100%;
+  background: var(--bg-paper);
+}
+
+.sn-backdrop {
+  display: none;
+}
+
+.sn-sidebar {
+  width: 272px;
+  flex-shrink: 0;
+  background: #141917;
+  color: #e8ecea;
+  border-right: 1px solid rgba(255, 255, 255, 0.08);
+  display: flex;
+  flex-direction: column;
+  padding: 12px 10px 14px;
+  z-index: 40;
+}
+
+@media (max-width: 859px) {
+  .sn-sidebar {
+    position: fixed;
+    top: 0;
+    left: 0;
+    bottom: 0;
+    width: min(296px, 84vw);
+    padding-top: calc(14px + env(safe-area-inset-top, 0px));
+    padding-bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+    transform: translateX(-105%);
+    transition: transform 0.24s var(--ease-out);
+    box-shadow: 12px 0 36px rgba(0, 0, 0, 0.45);
+    z-index: 65;
+  }
+
+  .sn-layout.is-sidebar-open .sn-sidebar {
+    transform: translateX(0);
+  }
+
+  .sn-layout.is-sidebar-open .sn-backdrop {
+    display: block;
+    position: fixed;
+    inset: 0;
+    background: rgba(10, 14, 12, 0.56);
+    backdrop-filter: blur(2px);
+    z-index: 60;
+  }
+}
+
+.sn-sidebar__top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 2px 4px 12px;
+}
+
+.sn-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  border: none;
+  background: transparent;
+  color: #dce3df;
+  transition: background-color 0.15s;
+}
+
+.sn-icon-btn:hover {
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.sn-icon-btn svg {
+  width: 20px;
+  height: 20px;
+  stroke: currentColor;
+  fill: none;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.sn-add-folder-pill {
+  padding: 6px 12px;
+  border-radius: var(--radius-pill);
+  border: 1px solid rgba(114, 214, 172, 0.35);
+  background: rgba(46, 125, 98, 0.24);
+  color: #c9f2e1;
+  font-size: 0.78rem;
+  font-weight: 600;
+  transition: background-color 0.15s;
+}
+
+.sn-add-folder-pill:hover {
+  background: rgba(46, 125, 98, 0.42);
+}
+
+.sn-nav {
+  flex: 1 1 0%;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.sn-nav-item,
+.sn-section-toggle {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: none;
+  background: transparent;
+  color: #dfe5e2;
+  font-size: 0.9rem;
+  font-weight: 500;
+  text-align: left;
+  transition: background-color 0.15s, color 0.15s;
+}
+
+.sn-nav-item:hover,
+.sn-section-toggle:hover {
+  background: rgba(255, 255, 255, 0.07);
+}
+
+.sn-nav-item.is-active {
+  background: rgba(255, 255, 255, 0.13);
+  color: #ffffff;
+  font-weight: 600;
+}
+
+.sn-nav-item--folder {
+  padding-left: 16px;
+  flex: 1;
+  min-width: 0;
+}
+
+.sn-nav-item--create {
+  padding-left: 20px;
+  color: #8fd9ba;
+  font-size: 0.84rem;
+}
+
+.sn-nav-icon {
+  width: 19px;
+  height: 19px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: #aeb9b3;
+}
+
+.sn-nav-icon svg,
+.sn-folder-icon svg {
+  width: 18px;
+  height: 18px;
+  stroke: currentColor;
+  fill: none;
+  stroke-width: 1.85;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.sn-folder-icon {
+  width: 19px;
+  height: 19px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.sn-folder-icon--yellow { color: #e9c24c; }
+.sn-folder-icon--green  { color: #54c68c; }
+.sn-folder-icon--blue   { color: #67a9f5; }
+.sn-folder-icon--pink   { color: #c97ce6; }
+.sn-folder-icon--orange { color: #ea8848; }
+
+.sn-nav-label {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sn-nav-count {
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+  color: #8f9c95;
+  flex-shrink: 0;
+}
+
+.sn-divider {
+  border: none;
+  border-top: 1px dashed rgba(255, 255, 255, 0.14);
+  margin: 8px 6px;
+}
+
+.sn-chevron {
+  font-size: 1rem;
+  line-height: 1;
+  color: #8f9c95;
+  transition: transform 0.18s;
+  display: inline-block;
+  width: 12px;
+  text-align: center;
+}
+
+.sn-chevron.is-open {
+  transform: rotate(90deg);
+}
+
+.sn-folders-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.sn-folder-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  border-radius: 12px;
+}
+
+.sn-folder-row.is-active {
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.sn-folder-row.is-active .sn-nav-item--folder {
+  background: transparent;
+}
+
+.sn-folder-del-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 30px;
+  height: 30px;
+  padding: 0 5px;
+  margin-right: 4px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: #8e9b95;
+  font-size: 0.7rem;
+  font-weight: 700;
+  flex-shrink: 0;
+  transition: background-color 0.15s, color 0.15s;
+}
+
+.sn-folder-del-btn:hover {
+  background: rgba(235, 87, 87, 0.18);
+  color: #ff9494;
+}
+
+.sn-folder-del-btn.is-confirming {
+  background: #c83e3e;
+  color: #ffffff;
+}
+
+.sn-folder-del-btn svg {
+  width: 14px;
+  height: 14px;
+  stroke: currentColor;
+  fill: none;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.sn-empty-folders {
+  margin: 4px 14px 8px;
+  font-size: 0.78rem;
+  color: #8f9c95;
+  line-height: 1.45;
+}
+
+.sn-sidebar__footer {
+  margin-top: auto;
+  padding-top: 6px;
+}
+
+/* Área Principal das Notas */
+.sn-main {
+  flex: 1 1 0%;
+  min-width: 0;
+  padding: 16px 14px 28px;
+  max-width: 980px;
+  margin: 0 auto;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+@media (min-width: 860px) {
+  .sn-main {
+    padding: 22px 26px 34px;
+  }
+}
+
+.sn-main__header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.sn-main__title-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 1 1 200px;
+}
+
+.sn-menu-trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 38px;
+  height: 38px;
+  border-radius: 10px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-surface);
+  color: var(--ink-strong);
+  flex-shrink: 0;
+}
+
+.sn-menu-trigger svg {
+  width: 20px;
+  height: 20px;
+  stroke: currentColor;
+  fill: none;
+  stroke-width: 2;
+  stroke-linecap: round;
+}
+
+@media (min-width: 860px) {
+  .sn-menu-trigger,
+  #btn-sn-close-sidebar {
+    display: none;
+  }
+}
+
+.sn-main__title-block {
+  min-width: 0;
+  flex: 1;
+}
+
+.sn-main__title-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.sn-main__heading {
+  margin: 0;
+  font-size: 1.24rem;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sn-main__desc {
+  margin: 2px 0 0;
+  font-size: 0.78rem;
+  color: var(--ink-muted);
+}
+
+/* Sub-abas dentro de cada pasta/aba: Tudo | Notas | Grifos */
+.sn-inner-tabs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  border-bottom: 1px solid var(--border-hairline);
+  padding-bottom: 8px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.sn-inner-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-surface);
+  color: var(--ink-body);
+  font-size: 0.8rem;
+  font-weight: 600;
+  white-space: nowrap;
+  transition: background-color 0.15s, color 0.15s, border-color 0.15s;
+}
+
+.sn-inner-tab span {
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  opacity: 0.75;
+}
+
+.sn-inner-tab.is-active {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: #ffffff;
+}
+
+.notebook-card--trashed {
+  opacity: 0.86;
+}
+
 

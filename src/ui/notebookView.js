@@ -1,12 +1,13 @@
 /**
- * Aba 3 — Caderno de Notas Consolidado com Cadernos Personalizados
+ * Aba 3 — Caderno de Notas estilo Samsung Notes
  *
  * Funcionalidades:
- * - Criar, editar e excluir Cadernos temáticos (ex.: Bioquímica, Clínica, Esportiva).
- * - Adicionar nova nota livre diretamente ao caderno selecionado ("+ Nova nota").
- * - Adicionar/mover qualquer grifo ou nota para um caderno diretamente no card.
- * - Excluir qualquer grifo/nota diretamente no card (com confirmação segura em 2 cliques).
- * - Filtrar por Caderno, Documento, Cor, Só com nota e Palavra-chave.
+ * - Menu lateral estilo Samsung Notes (drawer deslizante com ☰ no celular, sidebar fixa no PC/tablet):
+ *   • Todas as notas, Sem aba, Lixeira (com restaurar / excluir definitivo)
+ *   • Seção expansível "Pastas / Abas" com ícones de pasta coloridos, contador, "+ Nova aba" e "Excluir aba"
+ *   • Atalho de "Configurações" no rodapé do menu
+ * - Dentro de cada aba: sub-abas internas ("Tudo" | "Notas" | "Grifos de PDF"),
+ *   botão "+ Nova nota" já vinculado à aba aberta, editar/excluir aba e excluir qualquer nota/grifo.
  * - Retorno direto para a página exata do PDF no leitor.
  */
 
@@ -61,13 +62,23 @@ function highlightMatchText(text, query) {
   }
 }
 
+const FOLDER_ICON_SVG = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>`;
+const NOTEBOOK_ICON_SVG = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>`;
+const TRASH_ICON_SVG = `<svg viewBox="0 0 24 24" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>`;
+const MENU_ICON_SVG = `<svg viewBox="0 0 24 24" aria-hidden="true"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>`;
+const GEAR_ICON_SVG = `<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>`;
+
 export function createNotebookView(container, callbacks) {
-  let selectedNotebookId = 'all'; // 'all' | 'unassigned' | <notebookId>
+  let selectedNotebookId = 'all'; // 'all' | 'unassigned' | 'trash' | <notebookId>
+  let innerSubTab = 'all'; // 'all' | 'notes' | 'highlights'
   let selectedDocId = 'all';
   let selectedColor = 'all';
   let keyword = '';
-  let onlyWithNotes = false;
+  let sidebarOpenMobile = false;
+  let foldersExpanded = true;
   let confirmingDeleteId = null;
+  let confirmingDeleteNbId = null;
+  let confirmingEmptyTrash = false;
 
   function resolveDocName(fileId, state) {
     if (fileId === '__manual__') return 'Nota do caderno';
@@ -81,9 +92,70 @@ export function createNotebookView(container, callbacks) {
     return `Documento (${String(fileId || '').slice(0, 10)})`;
   }
 
+  function buildTrashMarkup(trashItems, state) {
+    if (!trashItems || trashItems.length === 0) {
+      return `
+        <div class="state-surface">
+          <div class="state-surface__icon">${TRASH_ICON_SVG}</div>
+          <h2>A Lixeira está vazia</h2>
+          <p>Notas e grifos excluídos aparecem aqui para você restaurar se precisar ou apagar definitivamente.</p>
+        </div>
+      `;
+    }
+
+    return `<div class="notebook-list">${trashItems
+      .map((item) => {
+        const colorInfo = getColorInfo(item.color);
+        const isManual = item.entryType === 'manual' || item.fileId === '__manual__';
+        const docName = resolveDocName(item.fileId, state);
+        const deletedStr = formatTimestamp(item.deletedAt || item.updatedAt);
+
+        return `
+          <article class="notebook-card notebook-card--${escapeHtml(colorInfo.id)} notebook-card--trashed">
+            <header class="notebook-card__header">
+              <div class="notebook-card__source">
+                <span class="color-dot color-dot--${escapeHtml(colorInfo.id)}" aria-hidden="true"></span>
+                <span class="notebook-card__doc">${escapeHtml(docName)}</span>
+              </div>
+              <div class="notebook-card__badges">
+                <span class="stage-tag">Na Lixeira</span>
+              </div>
+            </header>
+
+            <blockquote class="notebook-card__quote">
+              ${isManual ? escapeHtml(item.selectedText) : `“${escapeHtml(item.selectedText)}”`}
+            </blockquote>
+
+            ${
+              item.note && item.note.trim()
+                ? `<div class="notebook-card__note"><span class="notebook-card__note-label">Anotação</span><p>${escapeHtml(item.note)}</p></div>`
+                : ''
+            }
+
+            <footer class="notebook-card__footer">
+              <span class="notebook-card__meta">Excluído${deletedStr ? ` · ${escapeHtml(deletedStr)}` : ''}</span>
+              <div class="notebook-card__actions">
+                <button type="button" class="btn btn--danger-ghost btn--sm" data-perm-delete-trash="${escapeHtml(item.id)}">
+                  Apagar de vez
+                </button>
+                <button type="button" class="btn btn--primary btn--sm" data-restore-trash="${escapeHtml(item.id)}">
+                  Restaurar
+                </button>
+              </div>
+            </footer>
+          </article>
+        `;
+      })
+      .join('')}</div>`;
+  }
+
   function buildCardsMarkup(filtered, state) {
     const notebooks = Array.isArray(state.notebooks) ? state.notebooks : [];
     const totalCount = (state.highlights || []).length;
+
+    if (selectedNotebookId === 'trash') {
+      return buildTrashMarkup(state.trashItems || [], state);
+    }
 
     if (totalCount === 0) {
       return `
@@ -92,10 +164,10 @@ export function createNotebookView(container, callbacks) {
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>
           </div>
           <h2>Seu caderno ainda está vazio</h2>
-          <p>Crie um caderno temático, adicione notas livres ou selecione trechos de um PDF no <strong>Leitor</strong> para grifar e vincular anotações.</p>
+          <p>Crie abas/pastas no menu lateral (ex.: <strong>Patologia</strong>, <strong>Farmacologia</strong>, <strong>Higiene</strong>), adicione notas ou grife trechos no <strong>Leitor</strong>.</p>
           <div class="state-surface__actions">
             <button type="button" class="btn btn--primary" id="btn-empty-add-note">+ Nova nota</button>
-            <button type="button" class="btn btn--secondary" id="btn-notebook-library">Ir para a Biblioteca</button>
+            <button type="button" class="btn btn--secondary" id="btn-empty-create-tab">+ Criar aba</button>
           </div>
         </div>
       `;
@@ -104,10 +176,10 @@ export function createNotebookView(container, callbacks) {
     if (filtered.length === 0) {
       return `
         <div class="state-surface">
-          <h2>Nenhum item corresponde aos filtros</h2>
-          <p>Tente trocar de caderno, limpar a busca ou adicionar uma nova nota neste caderno.</p>
+          <h2>Nenhuma nota nesta visualização</h2>
+          <p>Adicione uma nova nota diretamente nesta aba ou limpe os filtros de busca.</p>
           <div class="state-surface__actions">
-            <button type="button" class="btn btn--primary" id="btn-empty-add-note">+ Adicionar nota aqui</button>
+            <button type="button" class="btn btn--primary" id="btn-empty-add-note">+ Adicionar nota nesta aba</button>
             <button type="button" class="btn btn--secondary" id="btn-reset-notebook-filters">Limpar filtros</button>
           </div>
         </div>
@@ -125,10 +197,10 @@ export function createNotebookView(container, callbacks) {
         const isConfirming = confirmingDeleteId === hl.id;
 
         const assignOptions = [
-          `<option value="" ${!assignedNbId ? 'selected' : ''}>+ Adicionar ao caderno...</option>`,
+          `<option value="" ${!assignedNbId ? 'selected' : ''}>Sem aba (solta)</option>`,
           ...notebooks.map(
             (nb) =>
-              `<option value="${escapeHtml(nb.id)}" ${assignedNbId === nb.id ? 'selected' : ''}>Caderno: ${escapeHtml(nb.name)}</option>`
+              `<option value="${escapeHtml(nb.id)}" ${assignedNbId === nb.id ? 'selected' : ''}>Aba: ${escapeHtml(nb.name)}</option>`
           ),
         ].join('');
 
@@ -142,7 +214,7 @@ export function createNotebookView(container, callbacks) {
               <div class="notebook-card__badges">
                 ${
                   isManual
-                    ? '<span class="page-pill">Nota livre</span>'
+                    ? '<span class="page-pill">Nota</span>'
                     : `<span class="page-pill">Pág. ${Number(hl.pageNumber) || 1}</span>`
                 }
                 ${isLocal ? '<span class="stage-tag">Local</span>' : ''}
@@ -165,12 +237,12 @@ export function createNotebookView(container, callbacks) {
             }
 
             <div class="notebook-card__assign-row">
-              <label class="sr-only" for="assign-nb-${escapeHtml(hl.id)}">Caderno deste item</label>
+              <label class="sr-only" for="assign-nb-${escapeHtml(hl.id)}">Mover para aba</label>
               <select
                 id="assign-nb-${escapeHtml(hl.id)}"
                 class="notebook-assign-select"
                 data-assign-hl-id="${escapeHtml(hl.id)}"
-                title="Adicionar ou mover para um caderno"
+                title="Mover nota ou grifo para outra aba"
               >
                 ${assignOptions}
               </select>
@@ -193,7 +265,7 @@ export function createNotebookView(container, callbacks) {
                 </button>
                 ${
                   !isManual
-                    ? `<button type="button" class="btn btn--primary btn--sm" data-jump-hl-id="${escapeHtml(hl.id)}">Ir para pág. ${Number(hl.pageNumber) || 1}</button>`
+                    ? `<button type="button" class="btn btn--primary btn--sm" data-jump-hl-id="${escapeHtml(hl.id)}">Pág. ${Number(hl.pageNumber) || 1}</button>`
                     : ''
                 }
               </div>
@@ -204,21 +276,31 @@ export function createNotebookView(container, callbacks) {
       .join('')}</div>`;
   }
 
-  function filterHighlights(state) {
+  function getScopeHighlights(state) {
     const allHighlights = Array.isArray(state.highlights) ? state.highlights : [];
     const notebooks = Array.isArray(state.notebooks) ? state.notebooks : [];
     const validNbIds = new Set(notebooks.map((n) => n.id));
-    const q = keyword.trim().toLowerCase();
 
     return allHighlights.filter((hl) => {
       const nbId = hl.notebookId && validNbIds.has(hl.notebookId) ? hl.notebookId : '';
-      if (selectedNotebookId === 'unassigned' && nbId) return false;
-      if (selectedNotebookId !== 'all' && selectedNotebookId !== 'unassigned' && nbId !== selectedNotebookId) {
-        return false;
-      }
+      if (selectedNotebookId === 'unassigned') return !nbId;
+      if (selectedNotebookId !== 'all' && selectedNotebookId !== 'trash') return nbId === selectedNotebookId;
+      return true;
+    });
+  }
+
+  function filterHighlights(state) {
+    if (selectedNotebookId === 'trash') return [];
+    const scoped = getScopeHighlights(state);
+    const q = keyword.trim().toLowerCase();
+
+    return scoped.filter((hl) => {
+      const isManual = hl.entryType === 'manual' || hl.fileId === '__manual__';
+      const hasNote = Boolean(hl.note && hl.note.trim());
+      if (innerSubTab === 'notes' && !(isManual || hasNote)) return false;
+      if (innerSubTab === 'highlights' && isManual) return false;
       if (selectedDocId !== 'all' && hl.fileId !== selectedDocId) return false;
       if (selectedColor !== 'all' && (hl.color || 'yellow') !== selectedColor) return false;
-      if (onlyWithNotes && !(hl.note && hl.note.trim())) return false;
       if (q) {
         const docName = resolveDocName(hl.fileId, state).toLowerCase();
         const textMatch = (hl.selectedText || '').toLowerCase().includes(q);
@@ -232,19 +314,21 @@ export function createNotebookView(container, callbacks) {
   function render(state) {
     const allHighlights = Array.isArray(state.highlights) ? state.highlights : [];
     const notebooks = Array.isArray(state.notebooks) ? state.notebooks : [];
+    const trashItems = Array.isArray(state.trashItems) ? state.trashItems : [];
     const validNbIds = new Set(notebooks.map((n) => n.id));
 
     if (
       selectedNotebookId !== 'all' &&
       selectedNotebookId !== 'unassigned' &&
+      selectedNotebookId !== 'trash' &&
       !validNbIds.has(selectedNotebookId)
     ) {
       selectedNotebookId = 'all';
     }
 
     const totalCount = allHighlights.length;
-    const notesCount = allHighlights.filter((h) => h.note && h.note.trim().length > 0).length;
     const unassignedCount = allHighlights.filter((h) => !h.notebookId || !validNbIds.has(h.notebookId)).length;
+    const inFoldersCount = totalCount - unassignedCount;
 
     const nbCounts = new Map();
     for (const hl of allHighlights) {
@@ -253,8 +337,16 @@ export function createNotebookView(container, callbacks) {
       }
     }
 
+    const scopedItems = selectedNotebookId === 'trash' ? [] : getScopeHighlights(state);
+    const subNotesCount = scopedItems.filter(
+      (h) => h.entryType === 'manual' || h.fileId === '__manual__' || (h.note && h.note.trim())
+    ).length;
+    const subHighlightsCount = scopedItems.filter(
+      (h) => !(h.entryType === 'manual' || h.fileId === '__manual__')
+    ).length;
+
     const docMap = new Map();
-    for (const hl of allHighlights) {
+    for (const hl of scopedItems) {
       if (!hl.fileId || hl.fileId === '__manual__') continue;
       if (!docMap.has(hl.fileId)) {
         docMap.set(hl.fileId, resolveDocName(hl.fileId, state));
@@ -267,20 +359,47 @@ export function createNotebookView(container, callbacks) {
     const filtered = filterHighlights(state);
     const activeNotebook = notebooks.find((n) => n.id === selectedNotebookId) || null;
 
-    const shelfPillsHtml = [
-      `<button type="button" class="notebook-shelf-pill ${selectedNotebookId === 'all' ? 'is-active' : ''}" data-select-nb="all">Todos <span>${totalCount}</span></button>`,
-      `<button type="button" class="notebook-shelf-pill ${selectedNotebookId === 'unassigned' ? 'is-active' : ''}" data-select-nb="unassigned">Sem caderno <span>${unassignedCount}</span></button>`,
-      ...notebooks.map((nb) => {
-        const count = nbCounts.get(nb.id) || 0;
-        return `
-          <button type="button" class="notebook-shelf-pill ${selectedNotebookId === nb.id ? 'is-active' : ''}" data-select-nb="${escapeHtml(nb.id)}">
-            <span class="color-dot color-dot--${escapeHtml(nb.color || 'green')}" aria-hidden="true"></span>
-            ${escapeHtml(nb.name)}
-            <span>${count}</span>
-          </button>
-        `;
-      }),
-    ].join('');
+    const activeViewTitle =
+      selectedNotebookId === 'all'
+        ? 'Todas as notas'
+        : selectedNotebookId === 'unassigned'
+          ? 'Sem aba'
+          : selectedNotebookId === 'trash'
+            ? 'Lixeira'
+            : activeNotebook?.name || 'Aba de Notas';
+
+    const sidebarFoldersHtml =
+      notebooks.length > 0
+        ? notebooks
+            .map((nb) => {
+              const count = nbCounts.get(nb.id) || 0;
+              const isActive = selectedNotebookId === nb.id;
+              const isConfirmingNb = confirmingDeleteNbId === nb.id;
+              return `
+                <div class="sn-folder-row ${isActive ? 'is-active' : ''}">
+                  <button
+                    type="button"
+                    class="sn-nav-item sn-nav-item--folder ${isActive ? 'is-active' : ''}"
+                    data-select-nb="${escapeHtml(nb.id)}"
+                  >
+                    <span class="sn-folder-icon sn-folder-icon--${escapeHtml(nb.color || 'green')}">${FOLDER_ICON_SVG}</span>
+                    <span class="sn-nav-label">${escapeHtml(nb.name)}</span>
+                    <span class="sn-nav-count">${count}</span>
+                  </button>
+                  <button
+                    type="button"
+                    class="sn-folder-del-btn ${isConfirmingNb ? 'is-confirming' : ''}"
+                    data-sidebar-delete-nb="${escapeHtml(nb.id)}"
+                    title="${isConfirmingNb ? 'Clique novamente para excluir esta aba' : `Excluir aba ${escapeHtml(nb.name)}`}"
+                    aria-label="Excluir aba ${escapeHtml(nb.name)}"
+                  >
+                    ${isConfirmingNb ? 'OK?' : TRASH_ICON_SVG}
+                  </button>
+                </div>
+              `;
+            })
+            .join('')
+        : `<p class="sn-empty-folders">Nenhuma aba criada ainda. Toque em <strong>+ Nova aba</strong> abaixo.</p>`;
 
     const docOptionsHtml = Array.from(docMap.entries())
       .sort((a, b) => a[1].localeCompare(b[1], 'pt-BR'))
@@ -303,101 +422,190 @@ export function createNotebookView(container, callbacks) {
     ].join('');
 
     container.innerHTML = `
-      <div class="page-container">
-        <div class="library-hero">
-          <div class="library-hero__top">
-            <div>
-              <h2 class="section-heading">Caderno de Notas</h2>
-              <p class="section-lead">Organize seus grifos e anotações em cadernos temáticos sincronizados.</p>
+      <div class="sn-layout ${sidebarOpenMobile ? 'is-sidebar-open' : ''}">
+        <div class="sn-backdrop" id="sn-sidebar-backdrop" aria-hidden="true"></div>
+
+        <!-- Menu Lateral estilo Samsung Notes -->
+        <aside class="sn-sidebar" id="sn-sidebar" aria-label="Pastas e abas do Caderno">
+          <div class="sn-sidebar__top">
+            <button type="button" class="sn-icon-btn" id="btn-sn-close-sidebar" aria-label="Fechar menu lateral" title="Fechar menu">
+              ${MENU_ICON_SVG}
+            </button>
+            <button type="button" class="sn-add-folder-pill" id="btn-create-notebook-sidebar">
+              + Nova aba
+            </button>
+          </div>
+
+          <nav class="sn-nav">
+            <button type="button" class="sn-nav-item ${selectedNotebookId === 'all' ? 'is-active' : ''}" data-select-nb="all">
+              <span class="sn-nav-icon">${NOTEBOOK_ICON_SVG}</span>
+              <span class="sn-nav-label">Todas as notas</span>
+              <span class="sn-nav-count">${totalCount}</span>
+            </button>
+
+            <button type="button" class="sn-nav-item ${selectedNotebookId === 'unassigned' ? 'is-active' : ''}" data-select-nb="unassigned">
+              <span class="sn-nav-icon">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+              </span>
+              <span class="sn-nav-label">Sem aba</span>
+              <span class="sn-nav-count">${unassignedCount}</span>
+            </button>
+
+            <button type="button" class="sn-nav-item ${selectedNotebookId === 'trash' ? 'is-active' : ''}" data-select-nb="trash">
+              <span class="sn-nav-icon">${TRASH_ICON_SVG}</span>
+              <span class="sn-nav-label">Lixeira</span>
+              ${trashItems.length > 0 ? `<span class="sn-nav-count">${trashItems.length}</span>` : ''}
+            </button>
+
+            <hr class="sn-divider" />
+
+            <button type="button" class="sn-section-toggle" id="btn-sn-toggle-folders" aria-expanded="${foldersExpanded ? 'true' : 'false'}">
+              <span class="sn-chevron ${foldersExpanded ? 'is-open' : ''}" aria-hidden="true">›</span>
+              <span class="sn-nav-icon">${FOLDER_ICON_SVG}</span>
+              <span class="sn-nav-label">Pastas / Abas</span>
+              <span class="sn-nav-count">${inFoldersCount}</span>
+            </button>
+
+            <div class="sn-folders-list ${foldersExpanded ? '' : 'is-hidden'}">
+              ${sidebarFoldersHtml}
+              <button type="button" class="sn-nav-item sn-nav-item--create" id="btn-create-notebook-inline">
+                <span class="sn-nav-icon">+</span>
+                <span class="sn-nav-label">Criar nova aba de notas</span>
+              </button>
             </div>
+          </nav>
+
+          <div class="sn-sidebar__footer">
+            <hr class="sn-divider" />
+            <button type="button" class="sn-nav-item" id="btn-sn-open-settings">
+              <span class="sn-nav-icon">${GEAR_ICON_SVG}</span>
+              <span class="sn-nav-label">Configurações</span>
+            </button>
+          </div>
+        </aside>
+
+        <!-- Área Principal das Notas da Aba Selecionada -->
+        <div class="sn-main">
+          <div class="sn-main__header">
+            <div class="sn-main__title-row">
+              <button type="button" class="sn-menu-trigger" id="btn-sn-open-sidebar" aria-label="Abrir menu lateral de pastas e abas">
+                ${MENU_ICON_SVG}
+              </button>
+              <div class="sn-main__title-block">
+                <div class="sn-main__title-line">
+                  ${
+                    activeNotebook
+                      ? `<span class="sn-folder-icon sn-folder-icon--${escapeHtml(activeNotebook.color || 'green')}">${FOLDER_ICON_SVG}</span>`
+                      : ''
+                  }
+                  <h2 class="section-heading sn-main__heading">${escapeHtml(activeViewTitle)}</h2>
+                </div>
+                ${
+                  activeNotebook?.description
+                    ? `<p class="sn-main__desc">${escapeHtml(activeNotebook.description)}</p>`
+                    : `<p class="sn-main__desc">${
+                        selectedNotebookId === 'trash'
+                          ? `${trashItems.length} ${trashItems.length === 1 ? 'item na lixeira' : 'itens na lixeira'}`
+                          : `${scopedItems.length} ${scopedItems.length === 1 ? 'item nesta aba' : 'itens nesta aba'}`
+                      }</p>`
+                }
+              </div>
+            </div>
+
             <div class="notebook-top-actions">
-              <button type="button" class="btn btn--secondary btn--sm" id="btn-create-notebook">
-                + Criar caderno
+              ${
+                selectedNotebookId === 'trash'
+                  ? trashItems.length > 0
+                    ? `<button type="button" class="btn btn--danger-ghost btn--sm ${confirmingEmptyTrash ? 'is-confirming' : ''}" id="btn-empty-trash">
+                        ${confirmingEmptyTrash ? 'Confirmar esvaziar?' : 'Esvaziar lixeira'}
+                      </button>`
+                    : ''
+                  : `
+                    ${
+                      activeNotebook
+                        ? `
+                          <button type="button" class="btn btn--ghost btn--sm" id="btn-edit-active-notebook">Editar aba</button>
+                          <button type="button" class="btn btn--danger-ghost btn--sm ${confirmingDeleteNbId === activeNotebook.id ? 'is-confirming' : ''}" id="btn-delete-active-notebook">
+                            ${confirmingDeleteNbId === activeNotebook.id ? 'Confirmar exclusão?' : 'Excluir aba'}
+                          </button>
+                        `
+                        : `<button type="button" class="btn btn--secondary btn--sm" id="btn-create-notebook">+ Nova aba</button>`
+                    }
+                    <button type="button" class="btn btn--primary btn--sm" id="btn-add-manual-note">
+                      + Nova nota
+                    </button>
+                  `
+              }
+            </div>
+          </div>
+
+          ${
+            selectedNotebookId !== 'trash'
+              ? `
+            <!-- Sub-abas dentro de cada aba: Tudo | Notas | Grifos -->
+            <div class="sn-inner-tabs" role="tablist" aria-label="Tipo de conteúdo dentro desta aba">
+              <button type="button" class="sn-inner-tab ${innerSubTab === 'all' ? 'is-active' : ''}" data-inner-tab="all">
+                Tudo <span>${scopedItems.length}</span>
               </button>
-              <button type="button" class="btn btn--primary btn--sm" id="btn-add-manual-note">
-                + Nova nota
+              <button type="button" class="sn-inner-tab ${innerSubTab === 'notes' ? 'is-active' : ''}" data-inner-tab="notes">
+                Notas <span>${subNotesCount}</span>
+              </button>
+              <button type="button" class="sn-inner-tab ${innerSubTab === 'highlights' ? 'is-active' : ''}" data-inner-tab="highlights">
+                Grifos de PDF <span>${subHighlightsCount}</span>
               </button>
             </div>
-          </div>
-          <div class="status-row">
-            <span class="status-pill ${state.user ? 'status-pill--ok' : ''}">
-              <span class="status-pill__dot" aria-hidden="true"></span>
-              ${notebooks.length} ${notebooks.length === 1 ? 'caderno' : 'cadernos'} · ${totalCount} ${totalCount === 1 ? 'item' : 'itens'} · ${notesCount} ${notesCount === 1 ? 'nota' : 'notas'}
-            </span>
-          </div>
-        </div>
 
-        <!-- Prateleira de Cadernos -->
-        <div class="notebook-shelf" role="tablist" aria-label="Cadernos temáticos">
-          ${shelfPillsHtml}
-        </div>
+            <div class="notebook-filters">
+              <div class="notebook-filters__row">
+                <div class="search-field">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+                  <input
+                    type="search"
+                    id="filter-notebook-query"
+                    placeholder="Buscar nesta aba..."
+                    value="${escapeHtml(keyword)}"
+                    aria-label="Buscar por palavra-chave nesta aba"
+                  />
+                </div>
 
-        ${
-          activeNotebook
-            ? `
-          <div class="active-notebook-bar">
-            <div class="active-notebook-bar__info">
-              <span class="color-dot color-dot--${escapeHtml(activeNotebook.color || 'green')}" aria-hidden="true"></span>
-              <strong>${escapeHtml(activeNotebook.name)}</strong>
-              ${activeNotebook.description ? `<span class="active-notebook-bar__desc">— ${escapeHtml(activeNotebook.description)}</span>` : ''}
+                <select id="filter-notebook-doc" class="form-control notebook-doc-select" aria-label="Filtrar por documento">
+                  <option value="all" ${selectedDocId === 'all' ? 'selected' : ''}>Todos os PDFs (${docMap.size})</option>
+                  ${docOptionsHtml}
+                </select>
+              </div>
+
+              <div class="filter-pills-row" role="group" aria-label="Filtrar por cor">
+                ${colorFilterPillsHtml}
+              </div>
             </div>
-            <button type="button" class="btn btn--ghost btn--sm" id="btn-edit-active-notebook">Editar / Excluir caderno</button>
-          </div>
-        `
-            : ''
-        }
+          `
+              : ''
+          }
 
-        <div class="notebook-filters">
-          <div class="notebook-filters__row">
-            <div class="search-field">
-              <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-              <input
-                type="search"
-                id="filter-notebook-query"
-                placeholder="Buscar nos grifos, notas ou nome do documento..."
-                value="${escapeHtml(keyword)}"
-                aria-label="Buscar por palavra-chave no Caderno"
-              />
-            </div>
-
-            <select id="filter-notebook-doc" class="form-control notebook-doc-select" aria-label="Filtrar por documento">
-              <option value="all" ${selectedDocId === 'all' ? 'selected' : ''}>Todos os documentos (${docMap.size})</option>
-              ${docOptionsHtml}
-            </select>
-
-            <label class="notebook-toggle">
-              <input type="checkbox" id="filter-notebook-only-notes" ${onlyWithNotes ? 'checked' : ''} />
-              <span>Só com nota</span>
-            </label>
-          </div>
-
-          <div class="filter-pills-row" role="group" aria-label="Filtrar por cor do grifo">
-            ${colorFilterPillsHtml}
-          </div>
+          <div id="notebook-results-root">${buildCardsMarkup(filtered, state)}</div>
         </div>
-
-        <div id="notebook-results-root">${buildCardsMarkup(filtered, state)}</div>
       </div>
     `;
 
     function bindResultButtons(rootEl) {
       rootEl.querySelector('#btn-reset-notebook-filters')?.addEventListener('click', () => {
-        selectedNotebookId = 'all';
+        innerSubTab = 'all';
         selectedDocId = 'all';
         selectedColor = 'all';
         keyword = '';
-        onlyWithNotes = false;
         confirmingDeleteId = null;
         render(state);
       });
 
-      rootEl.querySelector('#btn-notebook-library')?.addEventListener('click', () => {
-        callbacks.onGoToLibrary?.();
+      rootEl.querySelector('#btn-empty-create-tab')?.addEventListener('click', () => {
+        callbacks.onCreateNotebook?.();
       });
 
       rootEl.querySelector('#btn-empty-add-note')?.addEventListener('click', () => {
         const defaultNb =
-          selectedNotebookId !== 'all' && selectedNotebookId !== 'unassigned' ? selectedNotebookId : '';
+          selectedNotebookId !== 'all' && selectedNotebookId !== 'unassigned' && selectedNotebookId !== 'trash'
+            ? selectedNotebookId
+            : '';
         callbacks.onCreateManualNote?.(defaultNb);
       });
 
@@ -416,7 +624,6 @@ export function createNotebookView(container, callbacks) {
         btn.addEventListener('click', async () => {
           const id = btn.getAttribute('data-delete-hl-id');
           if (confirmingDeleteId !== id) {
-            // Reseta qualquer outro botão que estivesse em modo de confirmação
             rootEl.querySelectorAll('[data-delete-hl-id].is-confirming').forEach((other) => {
               other.classList.remove('is-confirming');
               other.textContent = 'Excluir';
@@ -451,22 +658,115 @@ export function createNotebookView(container, callbacks) {
           const id = btn.getAttribute('data-jump-hl-id');
           const target = allHighlights.find((h) => h.id === id);
           if (target) {
-            callbacks.onJumpToHighlight?.(target, resolveDocName(target.fileId, state));
+            callbacks.onJumpToHighlight?.(target);
           }
+        });
+      });
+
+      // Lixeira: Restaurar & Excluir de vez
+      rootEl.querySelectorAll('[data-restore-trash]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const id = btn.getAttribute('data-restore-trash');
+          const target = trashItems.find((t) => t.id === id);
+          if (target) {
+            btn.disabled = true;
+            await callbacks.onRestoreFromTrash?.(target);
+          }
+        });
+      });
+
+      rootEl.querySelectorAll('[data-perm-delete-trash]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const id = btn.getAttribute('data-perm-delete-trash');
+          if (id) callbacks.onPermanentDeleteTrash?.(id);
         });
       });
     }
 
-    const resultsRoot = container.querySelector('#notebook-results-root');
-    if (resultsRoot) bindResultButtons(resultsRoot);
+    // Sidebar open / close
+    const closeSidebar = () => {
+      sidebarOpenMobile = false;
+      container.querySelector('.sn-layout')?.classList.remove('is-sidebar-open');
+    };
 
-    container.querySelector('#btn-create-notebook')?.addEventListener('click', () => {
-      callbacks.onCreateNotebook?.();
+    container.querySelector('#btn-sn-open-sidebar')?.addEventListener('click', () => {
+      sidebarOpenMobile = !sidebarOpenMobile;
+      container.querySelector('.sn-layout')?.classList.toggle('is-sidebar-open', sidebarOpenMobile);
     });
+    container.querySelector('#btn-sn-close-sidebar')?.addEventListener('click', closeSidebar);
+    container.querySelector('#sn-sidebar-backdrop')?.addEventListener('click', closeSidebar);
+
+    container.querySelector('#btn-sn-toggle-folders')?.addEventListener('click', () => {
+      foldersExpanded = !foldersExpanded;
+      render(state);
+    });
+
+    // Seleção de aba/pasta no menu lateral
+    container.querySelectorAll('[data-select-nb]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        selectedNotebookId = btn.getAttribute('data-select-nb') || 'all';
+        confirmingDeleteId = null;
+        confirmingDeleteNbId = null;
+        confirmingEmptyTrash = false;
+        sidebarOpenMobile = false;
+        render(state);
+      });
+    });
+
+    // Excluir aba direto do menu lateral (2 cliques seguros)
+    container.querySelectorAll('[data-sidebar-delete-nb]').forEach((btn) => {
+      btn.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        const nbId = btn.getAttribute('data-sidebar-delete-nb');
+        if (!nbId) return;
+        if (confirmingDeleteNbId !== nbId) {
+          confirmingDeleteNbId = nbId;
+          render(state);
+          return;
+        }
+        confirmingDeleteNbId = null;
+        sidebarOpenMobile = false;
+        await callbacks.onDeleteNotebook?.(nbId);
+      });
+    });
+
+    // Excluir aba ativa no cabeçalho principal (2 cliques seguros)
+    container.querySelector('#btn-delete-active-notebook')?.addEventListener('click', async () => {
+      if (!activeNotebook) return;
+      if (confirmingDeleteNbId !== activeNotebook.id) {
+        confirmingDeleteNbId = activeNotebook.id;
+        render(state);
+        return;
+      }
+      confirmingDeleteNbId = null;
+      await callbacks.onDeleteNotebook?.(activeNotebook.id);
+    });
+
+    // Esvaziar lixeira (2 cliques)
+    container.querySelector('#btn-empty-trash')?.addEventListener('click', () => {
+      if (!confirmingEmptyTrash) {
+        confirmingEmptyTrash = true;
+        render(state);
+        return;
+      }
+      confirmingEmptyTrash = false;
+      callbacks.onEmptyTrash?.();
+    });
+
+    // Criar / editar aba e nova nota
+    const handleCreateNb = () => {
+      closeSidebar();
+      callbacks.onCreateNotebook?.();
+    };
+    container.querySelector('#btn-create-notebook')?.addEventListener('click', handleCreateNb);
+    container.querySelector('#btn-create-notebook-sidebar')?.addEventListener('click', handleCreateNb);
+    container.querySelector('#btn-create-notebook-inline')?.addEventListener('click', handleCreateNb);
 
     container.querySelector('#btn-add-manual-note')?.addEventListener('click', () => {
       const defaultNb =
-        selectedNotebookId !== 'all' && selectedNotebookId !== 'unassigned' ? selectedNotebookId : '';
+        selectedNotebookId !== 'all' && selectedNotebookId !== 'unassigned' && selectedNotebookId !== 'trash'
+          ? selectedNotebookId
+          : '';
       callbacks.onCreateManualNote?.(defaultNb);
     });
 
@@ -474,49 +774,54 @@ export function createNotebookView(container, callbacks) {
       if (activeNotebook) callbacks.onEditNotebook?.(activeNotebook);
     });
 
-    container.querySelectorAll('[data-select-nb]').forEach((btn) => {
+    container.querySelector('#btn-sn-open-settings')?.addEventListener('click', () => {
+      closeSidebar();
+      callbacks.onOpenSetup?.();
+    });
+
+    // Sub-abas internas (Tudo | Notas | Grifos)
+    container.querySelectorAll('[data-inner-tab]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        selectedNotebookId = btn.getAttribute('data-select-nb') || 'all';
-        confirmingDeleteId = null;
+        innerSubTab = btn.getAttribute('data-inner-tab') || 'all';
         render(state);
       });
     });
 
-    const searchInput = container.querySelector('#filter-notebook-query');
-    if (searchInput && resultsRoot) {
-      searchInput.addEventListener('input', (e) => {
-        keyword = e.target.value;
-        confirmingDeleteId = null;
+    // Filtros
+    const queryInput = container.querySelector('#filter-notebook-query');
+    const resultsRoot = container.querySelector('#notebook-results-root');
+
+    queryInput?.addEventListener('input', (e) => {
+      keyword = e.target.value;
+      confirmingDeleteId = null;
+      if (resultsRoot) {
         resultsRoot.innerHTML = buildCardsMarkup(filterHighlights(state), state);
         bindResultButtons(resultsRoot);
-      });
-    }
+      }
+    });
 
     container.querySelector('#filter-notebook-doc')?.addEventListener('change', (e) => {
       selectedDocId = e.target.value;
-      confirmingDeleteId = null;
-      render(state);
-    });
-
-    container.querySelector('#filter-notebook-only-notes')?.addEventListener('change', (e) => {
-      onlyWithNotes = e.target.checked;
-      confirmingDeleteId = null;
       render(state);
     });
 
     container.querySelectorAll('[data-filter-color]').forEach((btn) => {
       btn.addEventListener('click', () => {
         selectedColor = btn.getAttribute('data-filter-color') || 'all';
-        confirmingDeleteId = null;
         render(state);
       });
     });
+
+    if (resultsRoot) {
+      bindResultButtons(resultsRoot);
+    }
   }
 
   return {
     render,
-    selectNotebook(notebookId) {
-      selectedNotebookId = notebookId || 'all';
+    selectNotebook(nbId) {
+      selectedNotebookId = nbId || 'all';
+      sidebarOpenMobile = false;
     },
   };
 }

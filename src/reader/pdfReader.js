@@ -26,6 +26,114 @@ async function getPdfJs() {
 
 const MAX_DPR = 2;
 
+function scoreCoverCanvas(canvas) {
+  try {
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    const { width, height } = canvas;
+    if (!width || !height) return { score: 0, nonWhite: 0, colorful: 0 };
+    const data = ctx.getImageData(0, 0, width, height).data;
+    const totalPixels = Math.max(1, width * height);
+    let nonWhite = 0;
+    let colorful = 0;
+
+    // Amostra a cada 2 pixels para ser instantâneo mesmo no celular
+    let sampled = 0;
+    for (let i = 0; i < data.length; i += 8) {
+      const r = data[i];
+      const g = data[i + 1];
+      const b = data[i + 2];
+      sampled += 1;
+      if (r < 242 || g < 242 || b < 242) {
+        nonWhite += 1;
+      }
+      const maxCh = Math.max(r, g, b);
+      const minCh = Math.min(r, g, b);
+      if (maxCh - minCh > 22) {
+        colorful += 1;
+      }
+    }
+
+    const denom = Math.max(1, sampled || totalPixels);
+    const nonWhiteRatio = nonWhite / denom;
+    const colorfulRatio = colorful / denom;
+    const score = colorfulRatio * 3.2 + Math.min(nonWhiteRatio, 0.88) * 1.4;
+    return { score, nonWhite: nonWhiteRatio, colorful: colorfulRatio };
+  } catch {
+    return { score: 0, nonWhite: 0, colorful: 0 };
+  }
+}
+
+async function renderPdfPageToCanvas(pdfDoc, pageNum, maxWidth) {
+  const page = await pdfDoc.getPage(pageNum);
+  try {
+    const baseViewport = page.getViewport({ scale: 1 });
+    const scale = Math.min(1.2, maxWidth / Math.max(1, baseViewport.width));
+    const viewport = page.getViewport({ scale });
+
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.floor(viewport.width));
+    canvas.height = Math.max(1, Math.floor(viewport.height));
+    const ctx = canvas.getContext('2d', { alpha: false, willReadFrequently: true });
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    await page.render({ canvasContext: ctx, viewport, intent: 'display' }).promise;
+    return canvas;
+  } finally {
+    try {
+      page.cleanup();
+    } catch {
+      // ignora
+    }
+  }
+}
+
+/**
+ * Localiza e captura a capa real do PDF analisando até a 10ª página quando a página 1
+ * está em branco ou contém apenas texto simples (folha de rosto/ficha catalográfica).
+ */
+export async function extractBestCoverFromPdfDoc(pdfDoc, { maxWidth = 220, maxPagesToScan = 10 } = {}) {
+  if (!pdfDoc) return '';
+  const limit = Math.min(Math.max(1, Number(maxPagesToScan) || 10), pdfDoc.numPages || 1);
+
+  let bestPage = 1;
+  let bestScore = -1;
+
+  try {
+    for (let p = 1; p <= limit; p += 1) {
+      const probeCanvas = await renderPdfPageToCanvas(pdfDoc, p, 110);
+      const metrics = scoreCoverCanvas(probeCanvas);
+      probeCanvas.width = 0;
+      probeCanvas.height = 0;
+
+      // Leve preferência para a página 1 quando já tem aparência clara de capa ilustrada
+      const adjustedScore = metrics.score + (p === 1 ? 0.14 : 0);
+      if (adjustedScore > bestScore) {
+        bestScore = adjustedScore;
+        bestPage = p;
+      }
+
+      // Saída rápida: se a página 1 já é claramente uma capa ilustrada/colorida, não gasta bateria nas próximas
+      if (p === 1 && (metrics.colorful >= 0.12 || metrics.nonWhite >= 0.36)) {
+        break;
+      }
+
+      // Se encontrou uma página super rica/ilustrada nas páginas 2..10, já é a capa do livro
+      if (p > 1 && (metrics.colorful >= 0.22 || metrics.nonWhite >= 0.55)) {
+        break;
+      }
+    }
+
+    const finalCanvas = await renderPdfPageToCanvas(pdfDoc, bestPage, maxWidth);
+    const dataUrl = finalCanvas.toDataURL('image/jpeg', 0.8);
+    finalCanvas.width = 0;
+    finalCanvas.height = 0;
+    return dataUrl;
+  } catch {
+    return '';
+  }
+}
+
 export class LazyPdfReader {
   /**
    * @param {{
@@ -98,36 +206,13 @@ export class LazyPdfReader {
   }
 
   /**
-   * Gera miniatura leve (JPEG ~15KB) da Página 1 (capa) para exibir na Biblioteca.
+   * Gera miniatura leve (JPEG ~15KB) da capa do PDF para exibir na Biblioteca.
+   * Se a página 1 não parecer capa (em branco, folha de rosto simples ou só texto),
+   * verifica automaticamente até a 10ª página para localizar a capa real do livro.
    */
-  async captureCoverDataUrl(maxWidth = 220) {
+  async captureCoverDataUrl(maxWidth = 220, maxPagesToScan = 10) {
     if (!this.pdfDoc) return '';
-    try {
-      const page = await this.pdfDoc.getPage(1);
-      const baseViewport = page.getViewport({ scale: 1 });
-      const scale = Math.min(1.2, maxWidth / Math.max(1, baseViewport.width));
-      const viewport = page.getViewport({ scale });
-
-      const coverCanvas = document.createElement('canvas');
-      coverCanvas.width = Math.max(1, Math.floor(viewport.width));
-      coverCanvas.height = Math.max(1, Math.floor(viewport.height));
-      const ctx = coverCanvas.getContext('2d', { alpha: false });
-      ctx.fillStyle = '#ffffff';
-      ctx.fillRect(0, 0, coverCanvas.width, coverCanvas.height);
-
-      await page.render({ canvasContext: ctx, viewport, intent: 'display' }).promise;
-      const dataUrl = coverCanvas.toDataURL('image/jpeg', 0.78);
-      coverCanvas.width = 0;
-      coverCanvas.height = 0;
-      try {
-        page.cleanup();
-      } catch {
-        // ignora
-      }
-      return dataUrl;
-    } catch {
-      return '';
-    }
+    return extractBestCoverFromPdfDoc(this.pdfDoc, { maxWidth, maxPagesToScan });
   }
 
   /**

@@ -324,9 +324,53 @@ export async function listStudyLibraryPdfs(
     }
   }
 
-  return Array.from(pdfById.values()).sort((a, b) =>
+  const deduped = deduplicateExactSizePdfs(Array.from(pdfById.values()));
+  return deduped.sort((a, b) =>
     (a.name || '').localeCompare(b.name || '', 'pt-BR', { numeric: true, sensitivity: 'base' })
   );
+}
+
+function scorePreferredDuplicate(file) {
+  const name = String(file?.name || '');
+  let score = 0;
+  if (file.inMainFolder !== false) score += 50;
+  if (!/\(\d+\)\.pdf$/i.test(name)) score += 40;
+  if (!/\.pdf\.pdf$/i.test(name)) score += 30;
+  if (!/[A-Z]{7,}/.test(name)) score += 15;
+  if (/[áéíóúâêôãõçÁÉÍÓÚÂÊÔÃÕÇ]/.test(name)) score += 10;
+  if (file.thumbnailLink) score += 8;
+  score += Math.min(name.length, 80) * 0.1;
+  return score;
+}
+
+function deduplicateExactSizePdfs(files) {
+  const byExactSize = new Map();
+  const kept = [];
+
+  for (const file of files) {
+    const sz = Number(file.size || 0);
+    if (sz <= 10000) {
+      kept.push(file);
+      continue;
+    }
+    const group = byExactSize.get(sz);
+    if (!group) {
+      byExactSize.set(sz, [file]);
+    } else {
+      group.push(file);
+    }
+  }
+
+  for (const group of byExactSize.values()) {
+    if (group.length === 1) {
+      kept.push(group[0]);
+      continue;
+    }
+    group.sort((a, b) => scorePreferredDuplicate(b) - scorePreferredDuplicate(a));
+    kept.push(group[0]);
+  }
+
+  return kept;
 }
 
 /**

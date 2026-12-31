@@ -73,6 +73,7 @@ import {
 const LOCAL_PROGRESS_KEY = 'man_local_progress_v1';
 const LOCAL_HIGHLIGHTS_KEY = 'man_local_highlights_v1';
 const LOCAL_NOTEBOOKS_KEY = 'man_local_notebooks_v1';
+const LOCAL_TRASH_KEY = 'man_local_trash_v1';
 
 const initialConfig = loadAppConfig();
 
@@ -96,6 +97,7 @@ const state = {
   localHighlights: loadLocalHighlights(),
   cloudNotebooks: [],
   localNotebooks: loadLocalNotebooks(),
+  localTrash: loadLocalTrash(),
   pendingOpenAfterReconnect: null, // { file, targetPage }
 };
 
@@ -172,6 +174,24 @@ function loadLocalNotebooks() {
 function saveLocalNotebooks(items) {
   try {
     window.localStorage.setItem(LOCAL_NOTEBOOKS_KEY, JSON.stringify(items));
+  } catch {
+    // ignora
+  }
+}
+
+function loadLocalTrash() {
+  try {
+    const raw = window.localStorage.getItem(LOCAL_TRASH_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveLocalTrash(items) {
+  try {
+    window.localStorage.setItem(LOCAL_TRASH_KEY, JSON.stringify(items.slice(0, 80)));
   } catch {
     // ignora
   }
@@ -326,6 +346,7 @@ function buildViewState() {
     progressMap: state.progressMap,
     highlights: getAllHighlights(),
     notebooks: getAllNotebooks(),
+    trashItems: state.localTrash,
   };
 }
 
@@ -713,6 +734,12 @@ async function handleIndexPdf(file) {
 
     const meta = await indexPdfInBatches(file, bytes, {
       signal,
+      captureCover: !state.coversMap[file.id],
+      onCoverCaptured: (fileId, dataUrl) => {
+        if (!fileId || !dataUrl) return;
+        state.coversMap[fileId] = dataUrl;
+        savePdfCover(fileId, dataUrl).catch(() => {});
+      },
       onProgress: ({ currentPage, totalPages, percent }) => {
         state.indexingState = {
           fileId: file.id,
@@ -908,8 +935,18 @@ async function persistUpdateHighlight(highlight, { color, note, notebookId, sele
 }
 
 async function persistDeleteHighlight(highlightId) {
+  const existing = getAllHighlights().find((h) => h.id === highlightId) || null;
   const isLocal = state.localHighlights.some((h) => h.id === highlightId);
   const isCloud = state.cloudHighlights.some((h) => h.id === highlightId);
+
+  if (existing) {
+    const trashEntry = {
+      ...existing,
+      deletedAt: Date.now(),
+    };
+    state.localTrash = [trashEntry, ...state.localTrash.filter((t) => t.id !== highlightId)];
+    saveLocalTrash(state.localTrash);
+  }
 
   if (state.user && isCloud) {
     await deleteHighlight(state.user.uid, highlightId);
@@ -919,7 +956,46 @@ async function persistDeleteHighlight(highlightId) {
     saveLocalHighlights(state.localHighlights);
   }
   renderAllViews();
-  showToast('Item excluído do caderno.', 'info');
+  showToast('Item movido para a Lixeira do Caderno.', 'info');
+}
+
+async function handleRestoreFromTrash(trashItem) {
+  if (!trashItem) return;
+  const isManual = trashItem.entryType === 'manual' || trashItem.fileId === '__manual__';
+  await persistNewHighlight(
+    {
+      fileId: trashItem.fileId || '__manual__',
+      pageNumber: trashItem.pageNumber || 1,
+      selectedText: trashItem.selectedText || '',
+      contextBefore: trashItem.contextBefore || '',
+      contextAfter: trashItem.contextAfter || '',
+    },
+    {
+      color: trashItem.color || 'yellow',
+      note: trashItem.note || '',
+      notebookId: trashItem.notebookId || '',
+      selectedText: trashItem.selectedText || '',
+      entryType: isManual ? 'manual' : 'highlight',
+    }
+  );
+  state.localTrash = state.localTrash.filter((t) => t.id !== trashItem.id);
+  saveLocalTrash(state.localTrash);
+  renderAllViews();
+  showToast('Item restaurado da Lixeira.', 'success');
+}
+
+function handlePermanentDeleteTrash(trashId) {
+  state.localTrash = state.localTrash.filter((t) => t.id !== trashId);
+  saveLocalTrash(state.localTrash);
+  renderAllViews();
+  showToast('Item excluído permanentemente.', 'info');
+}
+
+function handleEmptyTrash() {
+  state.localTrash = [];
+  saveLocalTrash([]);
+  renderAllViews();
+  showToast('Lixeira esvaziada.', 'info');
 }
 
 async function persistCreateNotebook({ name, description, color }) {
@@ -1286,14 +1362,22 @@ const readerView = createReaderView(panels.reader, {
 
 const notebookView = createNotebookView(panels.notebook, {
   onGoToLibrary: () => switchTab('library'),
+  onOpenSetup: openConfigModal,
   onCreateNotebook: handleOpenCreateNotebookModal,
   onEditNotebook: handleOpenEditNotebookModal,
+  onDeleteNotebook: async (nbId) => {
+    try {
+      await persistDeleteNotebook(nbId);
+    } catch (err) {
+      showToast(err?.message || 'Erro ao excluir aba/caderno.', 'error');
+    }
+  },
   onCreateManualNote: handleOpenCreateManualNoteModal,
   onAssignHighlightToNotebook: async (hl, nextNotebookId) => {
     try {
       await persistUpdateHighlight(hl, { notebookId: nextNotebookId });
     } catch (err) {
-      showToast(err?.message || 'Erro ao mover item para o caderno.', 'error');
+      showToast(err?.message || 'Erro ao mover item para a aba.', 'error');
     }
   },
   onDeleteHighlight: async (hlId) => {
@@ -1303,6 +1387,15 @@ const notebookView = createNotebookView(panels.notebook, {
       showToast(err?.message || 'Erro ao excluir item.', 'error');
     }
   },
+  onRestoreFromTrash: async (item) => {
+    try {
+      await handleRestoreFromTrash(item);
+    } catch (err) {
+      showToast(err?.message || 'Erro ao restaurar item.', 'error');
+    }
+  },
+  onPermanentDeleteTrash: handlePermanentDeleteTrash,
+  onEmptyTrash: handleEmptyTrash,
   onEditHighlight: handleOpenEditHighlightModal,
   onJumpToHighlight: handleJumpToHighlight,
 });

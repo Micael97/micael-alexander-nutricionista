@@ -8,6 +8,8 @@
  *   para não estourar a memória RAM no celular.
  */
 
+import { extractBestCoverFromPdfDoc } from '../reader/pdfReader.js';
+
 const INDEX_DB_NAME = 'man_search_index_v1';
 const INDEX_DB_VERSION = 1;
 const STORE_DOCS = 'docs';
@@ -176,7 +178,11 @@ async function saveIndexedDocMeta(db, meta) {
  *   onProgress?: (info: { currentPage: number, totalPages: number, percent: number }) => void,
  * }} [options]
  */
-export async function indexPdfInBatches(fileMeta, uint8Bytes, { signal, onProgress } = {}) {
+export async function indexPdfInBatches(
+  fileMeta,
+  uint8Bytes,
+  { signal, onProgress, captureCover = false, onCoverCaptured } = {}
+) {
   const db = await openIndexDb();
   if (!db) {
     throw new Error('IndexedDB não está disponível neste navegador.');
@@ -198,6 +204,15 @@ export async function indexPdfInBatches(fileMeta, uint8Bytes, { signal, onProgre
   try {
     pdfDoc = await loadingTask.promise;
     const totalPages = pdfDoc.numPages;
+
+    if (captureCover && typeof onCoverCaptured === 'function' && !signal?.aborted) {
+      try {
+        const dataUrl = await extractBestCoverFromPdfDoc(pdfDoc, { maxWidth: 220, maxPagesToScan: 10 });
+        if (dataUrl) onCoverCaptured(fileMeta.id, dataUrl);
+      } catch {
+        // ignora erro de capa para nunca interromper a indexação
+      }
+    }
 
     if (signal?.aborted) {
       throw new DOMException('Indexação cancelada pelo usuário.', 'AbortError');

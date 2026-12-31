@@ -13,8 +13,8 @@ const DB_VERSION = 2;
 const STORE_NAME = 'pdfs';
 const COVERS_STORE = 'covers';
 const MAX_CACHED_DOCS = 6;
-const CATALOG_STORAGE_KEY = 'man_drive_catalog_v2';
-const LEGACY_CATALOG_STORAGE_KEY = 'man_drive_catalog_v1';
+const CATALOG_STORAGE_KEY = 'man_drive_catalog_v3';
+const LEGACY_CATALOG_STORAGE_KEY = 'man_drive_catalog_v2';
 
 let dbPromise = null;
 
