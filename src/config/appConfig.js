@@ -12,6 +12,7 @@ export const STORAGE_CONFIG_KEY = 'man_public_config_v1';
 export const ADMIN_EMAIL = 'micaelalexander00@gmail.com';
 export const SHARED_DRIVE_FOLDER_ID = '10M1Sp70Kd6CYWg-wPu1oIbbHVbeXJlYr';
 export const SHARED_DRIVE_FOLDER_NAME = 'Livros de nutrição';
+export const DRIVE_PROXY_URL = 'https://man-drive-proxy-n72ukc5r7a-wl.a.run.app';
 
 export function normalizeEmail(email = '') {
   return String(email || '').trim().toLowerCase();

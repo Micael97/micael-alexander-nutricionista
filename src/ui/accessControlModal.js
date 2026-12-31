@@ -205,20 +205,18 @@ export function openAdminUsersModal(
               </div>
             </div>
 
-            <!-- Checklist do Modo A (Google Drive Somente Leitura) -->
+            <!-- Guia rápido (Opção B — 100% pelo Firebase, zero Google OAuth para convidados) -->
             <div class="admin-mode-a-guide">
-              <strong>Checklist rápido (Modo A — Livros compartilhados em somente leitura)</strong>
+              <strong>Acesso 100% controlado pelo Firebase (Servidor Privado Ativo)</strong>
               <ol>
                 <li>
-                  Adicione o e-mail da pessoa acima para liberar o login dela no app (com perfil e caderno 100% exclusivos).
+                  Basta adicionar o e-mail Google da pessoa acima e escolher <strong>Estudante</strong> ou <strong>Somente Leitor</strong>.
                 </li>
                 <li>
-                  Compartilhe a pasta <strong>Livros de nutrição</strong> com o mesmo e-mail como <strong>Leitor</strong>:
-                  <a href="${driveFolderUrl}" target="_blank" rel="noopener noreferrer">Abrir pasta no Drive ↗</a>
+                  <strong>Não é necessário</strong> cadastrar em Usuários de teste do Google OAuth nem compartilhar a pasta do Drive com cada pessoa.
                 </li>
                 <li>
-                  Adicione o mesmo e-mail em <strong>Usuários de teste</strong> do Google OAuth (enquanto o app estiver em modo Teste):
-                  <a href="${oauthTestUsersUrl}" target="_blank" rel="noopener noreferrer">Abrir Usuários de teste (Google Cloud) ↗</a>
+                  Ao pausar ou remover um usuário acima, o servidor bloqueia o acesso aos PDFs na mesma hora.
                 </li>
               </ol>
             </div>

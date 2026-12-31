@@ -489,7 +489,7 @@ export function createLibraryView(container, callbacks) {
           </div>
         `;
       }
-      if (!driveConfigured || !folderId) {
+      if (!state.proxyActive && (!driveConfigured || !folderId)) {
         return `
           <div class="state-surface">
             <div class="state-surface__icon">
@@ -507,7 +507,7 @@ export function createLibraryView(container, callbacks) {
           </div>
         `;
       }
-      if (!driveConnected) {
+      if (!state.proxyActive && !driveConnected) {
         return `
           <div class="state-surface">
             <div class="state-surface__icon">
@@ -534,8 +534,8 @@ export function createLibraryView(container, callbacks) {
       return `
         <div class="state-surface">
           <div class="spinner spinner--dark" style="margin: 0 auto 14px;" aria-hidden="true"></div>
-          <h2>Carregando PDFs da pasta...</h2>
-          <p>Consultando Google Drive API v3 com capas e metadados.</p>
+          <h2>Carregando biblioteca de Nutrição...</h2>
+          <p>Carregando livros autorizados pelo servidor privado (Firebase).</p>
         </div>
       `;
     }
@@ -543,11 +543,11 @@ export function createLibraryView(container, callbacks) {
     if (filesError) {
       return `
         <div class="state-surface" role="alert">
-          <h2>Não foi possível listar a pasta</h2>
+          <h2>Não foi possível carregar os livros</h2>
           <p>${escapeHtml(filesError)}</p>
           <div class="state-surface__actions">
             <button type="button" class="btn btn--primary" id="btn-lib-refresh">Tentar novamente</button>
-            <button type="button" class="btn btn--secondary" id="btn-lib-open-setup">Verificar Configurações</button>
+            ${state.isAdmin ? '<button type="button" class="btn btn--secondary" id="btn-lib-open-setup">Verificar Configurações</button>' : ''}
           </div>
         </div>
       `;
@@ -883,12 +883,10 @@ export function createLibraryView(container, callbacks) {
     const curState = lastState || state;
 
     if (immediate) {
-      // Executa busca local (indexados) e busca no Google Drive (não indexados + todo o Drive) EM PARALELO
-      // mantendo o gesto do usuário para conectar o Drive se ainda não estiver conectado nesta sessão.
       updateDynamicSectionsOnly(curState);
       runLocalSearch();
-      if (curState.driveConfigured && (curState.driveConnected || interactiveDrive)) {
-        runDriveFullTextSearch(curState, { interactive: interactiveDrive && !curState.driveConnected });
+      if (curState.proxyActive || (curState.driveConfigured && (curState.driveConnected || interactiveDrive))) {
+        runDriveFullTextSearch(curState, { interactive: !curState.proxyActive && interactiveDrive && !curState.driveConnected });
       }
       return;
     }
@@ -898,7 +896,7 @@ export function createLibraryView(container, callbacks) {
       await runLocalSearch();
       if (serial !== searchSerial) return;
       const latest = lastState || state;
-      if (latest.driveConfigured && latest.driveConnected) {
+      if (latest.proxyActive || (latest.driveConfigured && latest.driveConnected)) {
         await runDriveFullTextSearch(latest, { interactive: false });
       }
     }, 240);
@@ -909,6 +907,8 @@ export function createLibraryView(container, callbacks) {
     const {
       firebaseReady,
       driveConfigured,
+      proxyActive,
+      isAdmin,
       user,
       driveConnected,
       driveExpired,
@@ -946,13 +946,11 @@ export function createLibraryView(container, callbacks) {
         ? 'Login pendente'
         : 'Firebase não configurado';
 
-    const driveStatusClass = driveConnected
+    const driveStatusClass = proxyActive || driveConnected || files.length > 0
       ? 'status-pill--ok'
-      : files.length > 0
-        ? 'status-pill--ok'
-        : driveExpired
-          ? 'status-pill--warn'
-          : '';
+      : driveExpired
+        ? 'status-pill--warn'
+        : '';
     const folderSummarySuffix =
       files.length > 0
         ? extraFoldersCount > 0
@@ -961,15 +959,17 @@ export function createLibraryView(container, callbacks) {
         : folderName
           ? ` · ${folderName}`
           : '';
-    const driveStatusLabel = driveConnected
-      ? `Drive ativo${folderSummarySuffix}`
-      : files.length > 0
-        ? `Catálogo salvo${folderSummarySuffix}`
-        : driveExpired
-          ? 'Token do Drive expirado'
-          : driveConfigured
-            ? 'Drive pronto para conectar'
-            : 'Drive não configurado';
+    const driveStatusLabel = proxyActive
+      ? `Acervo seguro${folderSummarySuffix}`
+      : driveConnected
+        ? `Drive ativo${folderSummarySuffix}`
+        : files.length > 0
+          ? `Catálogo salvo${folderSummarySuffix}`
+          : driveExpired
+            ? 'Token do Drive expirado'
+            : driveConfigured
+              ? 'Drive pronto para conectar'
+              : 'Drive não configurado';
 
     const folderPillsHtml =
       foldersSummary.length >= 2
@@ -1012,7 +1012,7 @@ export function createLibraryView(container, callbacks) {
           <div class="library-hero__top">
             <div>
               <h2 class="section-heading">Biblioteca e Busca Rápida</h2>
-              <p class="section-lead">Acervo privado de Nutrição com capas, pastas de estudo do Drive e busca rápida.</p>
+              <p class="section-lead">Acervo privado de Nutrição autenticado pelo Firebase com busca instantânea.</p>
             </div>
             <div class="status-row">
               <span class="status-pill ${firebaseStatusClass}">
@@ -1039,20 +1039,29 @@ export function createLibraryView(container, callbacks) {
               <input
                 type="search"
                 id="input-library-search"
-                placeholder="Buscar termos ou livros (indexados e todo o Drive)..."
+                placeholder="Buscar termos ou livros (indexados e não indexados)..."
                 value="${escapeHtml(searchQuery)}"
-                aria-label="Buscar por termos, títulos ou tópicos na biblioteca e no Google Drive"
+                aria-label="Buscar por termos, títulos ou tópicos na biblioteca"
               />
             </div>
             <button type="submit" class="btn btn--primary btn--sm" id="btn-library-search-submit">Buscar</button>
           </form>
           <div class="toolbar-actions">
             ${
-              driveConfigured && folderId
+              proxyActive
                 ? `
-              <button type="button" class="btn btn--secondary btn--sm" id="btn-toolbar-sync-drive">
+              <button type="button" class="btn btn--secondary btn--sm" id="btn-toolbar-refresh-proxy" title="Atualizar lista de livros do servidor">
                 <svg viewBox="0 0 24 24" aria-hidden="true"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
-                <span>${driveConnected ? 'Atualizar Drive' : 'Conectar Drive'}</span>
+                <span>Atualizar</span>
+              </button>
+            `
+                : ''
+            }
+            ${
+              isAdmin && driveConfigured && folderId
+                ? `
+              <button type="button" class="btn btn--ghost btn--sm" id="btn-toolbar-sync-drive" title="Sincronizar também suas pastas pessoais extras do Google Drive">
+                <span>${driveConnected ? 'Pastas Drive ✓' : '+ Pastas Drive'}</span>
               </button>
             `
                 : ''
@@ -1104,6 +1113,10 @@ export function createLibraryView(container, callbacks) {
       btn?.classList.toggle('is-active-toggle', termsPanelOpen);
       btn?.setAttribute('aria-expanded', String(termsPanelOpen));
       updateDynamicSectionsOnly(lastState || state);
+    });
+
+    container.querySelector('#btn-toolbar-refresh-proxy')?.addEventListener('click', () => {
+      callbacks.onRefreshProxy?.();
     });
 
     container.querySelector('#btn-toolbar-sync-drive')?.addEventListener('click', () => {

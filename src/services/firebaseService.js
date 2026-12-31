@@ -119,6 +119,14 @@ export function getCurrentUser() {
   return auth?.currentUser || null;
 }
 
+export async function getFirebaseIdToken(forceRefresh = false) {
+  const user = auth?.currentUser;
+  if (!user) {
+    throw new Error('Faça login no Firebase para acessar a biblioteca.');
+  }
+  return user.getIdToken(Boolean(forceRefresh));
+}
+
 /**
  * Carrega as preferências do usuário no Firestore (ex.: pasta do Drive sincronizada entre PC e celular).
  */

@@ -56,6 +56,11 @@ import {
   downloadPdfBytes,
 } from './services/driveService.js';
 import {
+  fetchProxyCatalog,
+  searchProxyLibrary,
+  downloadProxyPdfBytes,
+} from './services/proxyLibraryService.js';
+import {
   getCachedPdfBytes,
   saveCachedPdfBytes,
   listCachedPdfIds,
@@ -301,7 +306,7 @@ function notifyFirestoreRulesUpdateNeeded() {
 }
 
 function updateReconnectBanner() {
-  const shouldShow = state.driveExpired && isGoogleDriveConfigured(state.config);
+  const shouldShow = state.isAdmin && state.driveExpired && isGoogleDriveConfigured(state.config);
   reconnectBanner.classList.toggle('is-hidden', !shouldShow);
 
   if (shouldShow) {
@@ -309,7 +314,7 @@ function updateReconnectBanner() {
     if (readerState.file) {
       reconnectDetail.textContent = `Você estava na pág. ${readerState.currentPage} de "${readerState.file.name}". Reconecte sem perder o ponto de leitura.`;
     } else {
-      reconnectDetail.textContent = 'Reconecte sua conta do Google Drive para atualizar ou baixar novos PDFs.';
+      reconnectDetail.textContent = 'Reconecte sua conta do Google Drive para atualizar suas pastas extras.';
     }
   }
 }
@@ -492,6 +497,7 @@ function buildViewState() {
   return {
     firebaseReady: state.firebaseReady,
     driveConfigured: isGoogleDriveConfigured(state.config),
+    proxyActive: state.accessStatus === 'allowed',
     user: state.user,
     userRole: state.userRole,
     isAdmin: state.isAdmin,
@@ -724,6 +730,52 @@ async function refreshDriveFiles({ interactiveOnExpired = false } = {}) {
   }
 }
 
+async function refreshProxyLibrary({ forceRefresh = false, silent = false } = {}) {
+  if (state.accessStatus !== 'allowed' || !state.user) return;
+
+  if (!silent) {
+    state.loadingFiles = true;
+    state.filesError = '';
+    renderAllViews();
+  }
+
+  try {
+    const res = await fetchProxyCatalog({ refresh: forceRefresh });
+    const proxyFiles = res.files || [];
+
+    // Se o Admin já conectou pastas extras pessoais do Drive nesta sessão, preserva-as junto com os livros do servidor
+    const existingExternal = state.isAdmin
+      ? (state.files || []).filter((f) => f.source === 'drive' && f.inMainFolder === false)
+      : [];
+
+    const byId = new Map();
+    for (const pf of proxyFiles) {
+      byId.set(pf.id, pf);
+    }
+    for (const ef of existingExternal) {
+      if (!byId.has(ef.id)) {
+        byId.set(ef.id, ef);
+      }
+    }
+
+    state.files = Array.from(byId.values()).sort((a, b) =>
+      (a.name || '').localeCompare(b.name || '', 'pt-BR')
+    );
+    saveCachedDriveCatalog(`${getEffectiveDriveFolderId()}_${state.user.uid}`, state.files);
+    state.filesError = '';
+  } catch (err) {
+    console.warn('[main] Aviso ao carregar catálogo pelo servidor proxy:', err?.message || err);
+    if (state.files.length === 0) {
+      state.filesError = err?.message || 'Não foi possível carregar os livros do servidor.';
+    } else if (!silent) {
+      showToast(err?.message || 'Erro ao atualizar lista de livros.', 'error');
+    }
+  } finally {
+    state.loadingFiles = false;
+    renderAllViews();
+  }
+}
+
 async function openAnyFile(file, explicitPage = null) {
   if (file?.source === 'local') {
     const bytes = localPdfBytesMap.get(file.id);
@@ -744,6 +796,15 @@ async function openAnyFile(file, explicitPage = null) {
     return;
   }
   await openDrivePdf(file, explicitPage);
+}
+
+function shouldUseProxyForFile(file) {
+  if (!file) return true;
+  if (file.source === 'proxy') return true;
+  if (!state.isAdmin) return true;
+  // Para o Admin: arquivos da pasta compartilhada principal usam o proxy (zero OAuth!);
+  // apenas pastas extras externas exigem Drive OAuth se ainda não estiverem em cache.
+  return file.inMainFolder !== false;
 }
 
 async function openDrivePdf(file, explicitPage = null) {
@@ -768,21 +829,30 @@ async function openDrivePdf(file, explicitPage = null) {
     return;
   }
 
-  readerView.showLoading(`Baixando "${file.name}"`, 'Conectando ao Google Drive...', 10);
+  const useProxy = shouldUseProxyForFile(file);
+  readerView.showLoading(
+    `Baixando "${file.name}"`,
+    useProxy ? 'Baixando pelo servidor seguro (Firebase)...' : 'Conectando ao Google Drive...',
+    10
+  );
 
   try {
-    const bytes = await downloadPdfBytes(file.id, {
-      clientId: state.config.googleClientId,
-      interactive: !hasValidAccessToken(),
-      hint: getDriveHintEmail(),
-      onProgress: ({ loaded, total, percent }) => {
-        const mbLoaded = (loaded / (1024 * 1024)).toFixed(1);
-        const subtitle = total
-          ? `${mbLoaded} MB de ${(total / (1024 * 1024)).toFixed(1)} MB (${percent}%)`
-          : `${mbLoaded} MB baixados...`;
-        readerView.showLoading(`Baixando "${file.name}"`, subtitle, percent ?? 45);
-      },
-    });
+    const progressCb = ({ loaded, total, percent }) => {
+      const mbLoaded = (loaded / (1024 * 1024)).toFixed(1);
+      const subtitle = total
+        ? `${mbLoaded} MB de ${(total / (1024 * 1024)).toFixed(1)} MB (${percent}%)`
+        : `${mbLoaded} MB baixados...`;
+      readerView.showLoading(`Baixando "${file.name}"`, subtitle, percent ?? 45);
+    };
+
+    const bytes = useProxy
+      ? await downloadProxyPdfBytes(file.id, { onProgress: progressCb })
+      : await downloadPdfBytes(file.id, {
+          clientId: state.config.googleClientId,
+          interactive: !hasValidAccessToken(),
+          hint: getDriveHintEmail(),
+          onProgress: progressCb,
+        });
 
     saveCachedPdfBytes(file, bytes)
       .then(() => listCachedPdfIds())
@@ -792,12 +862,15 @@ async function openDrivePdf(file, explicitPage = null) {
       })
       .catch(() => {});
 
-    state.driveConnected = hasValidAccessToken();
-    state.driveExpired = false;
+    if (!useProxy) {
+      state.driveConnected = hasValidAccessToken();
+      state.driveExpired = false;
+    }
     state.pendingOpenAfterReconnect = null;
     await readerView.loadBytes(file, bytes, targetPage, getHighlightsForFile(file.id));
   } catch (err) {
     if (
+      !useProxy &&
       err instanceof DriveAuthError &&
       (err.code === 'AUTH_EXPIRED' || err.code === 'NOT_AUTHENTICATED' || err.code === 'POPUP_BLOCKED')
     ) {
@@ -815,8 +888,8 @@ async function openDrivePdf(file, explicitPage = null) {
     }
 
     readerView.showError(
-      'Erro ao baixar do Google Drive',
-      err?.message || 'Verifique sua conexão e permissões da pasta.',
+      'Erro ao baixar o PDF',
+      err?.message || 'Verifique sua conexão e tente novamente.',
       { onRetry: () => openDrivePdf(file, targetPage) }
     );
   }
@@ -867,7 +940,7 @@ function handlePageChanged({ file, page, totalPages }) {
   saveLocalProgressMap(state.progressMap);
   updateReconnectBanner();
 
-  if (state.user && file.source === 'drive') {
+  if (state.user && (file.source === 'drive' || file.source === 'proxy')) {
     window.clearTimeout(progressSaveTimer);
     progressSaveTimer = window.setTimeout(() => {
       saveDocumentProgress(state.user.uid, {
@@ -912,25 +985,32 @@ async function handleIndexPdf(file) {
     } else {
       bytes = await getCachedPdfBytes(file.id, file.modifiedTime || '');
       if (!bytes) {
-        state.indexingState.stage = 'Baixando do Drive...';
+        const useProxy = shouldUseProxyForFile(file);
+        state.indexingState.stage = useProxy ? 'Baixando do servidor...' : 'Baixando do Drive...';
         libraryView.refreshDynamic(buildViewState());
 
-        bytes = await downloadPdfBytes(file.id, {
-          clientId: state.config.googleClientId,
-          interactive: !hasValidAccessToken(),
-          hint: getDriveHintEmail(),
-          onProgress: ({ percent }) => {
-            if (!state.indexingState) return;
-            state.indexingState.stage = 'Baixando do Drive...';
-            state.indexingState.percent = Math.min(25, Math.round((percent || 20) * 0.25));
-            libraryView.refreshDynamic(buildViewState());
-          },
-        });
+        const onProgress = ({ percent }) => {
+          if (!state.indexingState) return;
+          state.indexingState.stage = useProxy ? 'Baixando do servidor...' : 'Baixando do Drive...';
+          state.indexingState.percent = Math.min(25, Math.round((percent || 20) * 0.25));
+          libraryView.refreshDynamic(buildViewState());
+        };
+
+        bytes = useProxy
+          ? await downloadProxyPdfBytes(file.id, { onProgress })
+          : await downloadPdfBytes(file.id, {
+              clientId: state.config.googleClientId,
+              interactive: !hasValidAccessToken(),
+              hint: getDriveHintEmail(),
+              onProgress,
+            });
 
         await saveCachedPdfBytes(file, bytes);
         state.cachedPdfIds = await listCachedPdfIds();
-        state.driveConnected = hasValidAccessToken();
-        state.driveExpired = false;
+        if (!useProxy) {
+          state.driveConnected = hasValidAccessToken();
+          state.driveExpired = false;
+        }
       }
     }
 
@@ -997,7 +1077,7 @@ async function handleOpenSearchHit(hit) {
   }
 
   await openDrivePdf(
-    { id: hit.fileId, name: hit.fileName || 'Documento.pdf', source: 'drive' },
+    { id: hit.fileId, name: hit.fileName || 'Documento.pdf', source: 'proxy', inMainFolder: true },
     hit.pageNumber
   );
 }
@@ -1024,7 +1104,7 @@ function handleEditDocumentTags(file) {
       };
       saveLocalProgressMap(state.progressMap);
 
-      if (state.user && file.source === 'drive') {
+      if (state.user && (file.source === 'drive' || file.source === 'proxy')) {
         await saveDocumentProgress(state.user.uid, {
           fileId: file.id,
           fileName: file.name,
@@ -1729,7 +1809,10 @@ async function evaluateAndHydrateUser(user) {
   state.files = scopedCatalog.length > 0 ? scopedCatalog : state.isAdmin ? loadCachedDriveCatalog(effectiveFolder) : [];
 
   renderAllViews();
-  await syncUserCloudData(user);
+  await Promise.all([
+    syncUserCloudData(user),
+    refreshProxyLibrary({ forceRefresh: false, silent: state.files.length > 0 }),
+  ]);
 }
 
 async function bootstrapFirebase() {
@@ -1761,8 +1844,9 @@ async function bootstrapFirebase() {
 const libraryView = createLibraryView(panels.library, {
   onOpenSetup: openConfigModal,
   onFirebaseLogin: handleFirebaseLogin,
+  onRefreshProxy: () => refreshProxyLibrary({ forceRefresh: true, silent: false }),
   onConnectDrive: () => handleConnectOrReconnectDrive({ interactive: true }),
-  onRefreshDrive: () => refreshDriveFiles({ interactiveOnExpired: true }),
+  onRefreshDrive: () => refreshProxyLibrary({ forceRefresh: true, silent: false }),
   onOpenFile: (file) => openAnyFile(file),
   onOpenLocalFile: openLocalPdf,
   onIndexFile: handleIndexPdf,
@@ -1770,12 +1854,13 @@ const libraryView = createLibraryView(panels.library, {
   onOpenSearchHit: handleOpenSearchHit,
   onEditDocumentTags: handleEditDocumentTags,
   onSearchDriveFullText: async (query, { interactive = false, scope = 'all' } = {}) => {
+    // Opção B: busca pelo servidor seguro autenticado via Firebase (zero Google OAuth!)
+    if (!state.isAdmin || !hasValidAccessToken()) {
+      return searchProxyLibrary(query);
+    }
     const effectiveFolderId = getEffectiveDriveFolderId();
-    // Modo A: convidados sempre pesquisam apenas dentro da pasta compartilhada
-    const effectiveScope = state.isAdmin ? scope : 'folder';
-    if (effectiveScope === 'folder' && !effectiveFolderId) return [];
     const results = await searchDriveFullText(effectiveFolderId, query, {
-      scope: effectiveScope,
+      scope,
       clientId: state.config.googleClientId,
       interactive,
       hint: getDriveHintEmail(),

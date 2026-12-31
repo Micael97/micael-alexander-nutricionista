@@ -1,0 +1,13 @@
+{
+  "name": "man-drive-proxy",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Proxy privado Cloud Run autenticado via Firebase Auth + allowlist do Firestore para servir PDFs da pasta compartilhada do Google Drive.",
+  "scripts": {
+    "start": "node server.mjs"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  }
+}
