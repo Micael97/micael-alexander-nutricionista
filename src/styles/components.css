@@ -1358,13 +1358,13 @@ textarea.form-control {
 .reflow-book-frame {
   position: relative;
   width: 100%;
-  max-width: 760px;
+  max-width: 720px;
   height: 100%;
   background: var(--reflow-surface);
   border: 1px solid var(--reflow-border);
   border-radius: var(--radius-md);
-  box-shadow: var(--shadow-sm);
-  padding: 16px 15px 24px;
+  box-shadow: var(--shadow-sm), inset 14px 0 24px -18px rgba(0, 0, 0, 0.14);
+  padding: 14px 20px 14px;
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
@@ -1373,8 +1373,49 @@ textarea.form-control {
 
 @media (min-width: 760px) {
   .reflow-book-frame {
-    padding: 28px 40px 34px;
+    padding: 22px 54px 18px;
   }
+}
+
+.reflow-book-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-bottom: 10px;
+  margin-bottom: 14px;
+  border-bottom: 1px solid var(--reflow-border);
+  font-family: var(--font-sans);
+  font-size: 0.72rem;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--reflow-muted);
+  flex-shrink: 0;
+}
+
+.reflow-book-header__title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+
+.reflow-book-header__badge {
+  flex-shrink: 0;
+  opacity: 0.8;
+}
+
+.reflow-book-footer {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding-top: 10px;
+  margin-top: 10px;
+  border-top: 1px solid var(--reflow-border);
+  font-family: var(--font-display), Georgia, serif;
+  font-size: 0.78rem;
+  color: var(--reflow-muted);
+  flex-shrink: 0;
 }
 
 .reflow-scroller {
@@ -1386,16 +1427,17 @@ textarea.form-control {
   -webkit-overflow-scrolling: touch;
   position: relative;
   box-sizing: border-box;
-  padding-right: 2px;
+  padding: 2px 4px 12px;
 }
 
 .reflow-content {
   width: 100%;
-  max-width: 100%;
+  max-width: 62ch;
+  margin: 0 auto;
   height: auto;
   box-sizing: border-box;
-  font-family: var(--font-display), Georgia, serif;
-  line-height: 1.66;
+  font-family: var(--font-display), Georgia, 'Times New Roman', serif;
+  line-height: 1.74;
   letter-spacing: 0.004em;
   color: var(--reflow-ink);
   overflow-wrap: break-word;
@@ -1408,25 +1450,59 @@ textarea.form-control {
 }
 
 .reflow-heading {
-  margin: 0 0 0.65em;
+  margin: 1.2em 0 0.55em;
   max-width: 100%;
   font-family: var(--font-display), Georgia, serif;
-  font-size: 1.14em;
+  font-size: 1.2em;
   font-weight: 600;
-  line-height: 1.34;
+  line-height: 1.32;
+  letter-spacing: -0.01em;
   color: var(--reflow-ink);
+  text-align: left;
   overflow-wrap: break-word;
   word-break: normal;
   break-after: avoid;
 }
 
+.reflow-content > .reflow-heading:first-child {
+  margin-top: 0.1em;
+}
+
 .reflow-paragraph {
-  margin: 0 0 0.85em;
+  margin: 0 0 0.52em;
+  max-width: 100%;
+  text-align: justify;
+  text-justify: inter-word;
+  text-indent: 1.55em;
+  overflow-wrap: break-word;
+  word-break: normal;
+  hyphens: auto;
+  -webkit-hyphens: auto;
+}
+
+.reflow-content > .reflow-paragraph:first-child,
+.reflow-heading + .reflow-paragraph {
+  text-indent: 0;
+}
+
+.reflow-list-item {
+  margin: 0 0 0.48em;
+  padding-left: 1.3em;
+  text-indent: -1.3em;
   max-width: 100%;
   text-align: left;
   overflow-wrap: break-word;
   word-break: normal;
-  hyphens: none;
+}
+
+.drive-hit-row[role="button"] {
+  cursor: pointer;
+  transition: border-color 0.15s, background-color 0.15s;
+}
+
+.drive-hit-row[role="button"]:hover {
+  border-color: var(--primary-border);
+  background: var(--primary-soft);
 }
 
 .reflow-status,

@@ -10,8 +10,8 @@
  *    (o app trata offline via IndexedDB e Firestore persistentLocalCache).
  */
 
-const SHELL_CACHE = 'man-shell-v20270102a';
-const CDN_CACHE = 'man-cdn-v20270102a';
+const SHELL_CACHE = 'man-shell-v20270102b';
+const CDN_CACHE = 'man-cdn-v20270102b';
 
 const APP_SHELL_ASSETS = [
   './',

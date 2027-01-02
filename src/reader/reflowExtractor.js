@@ -22,10 +22,286 @@ function escapeHtml(str = '') {
     .replace(/'/g, '&#39;');
 }
 
+function percentile(sortedNums, p) {
+  if (!sortedNums || sortedNums.length === 0) return 0;
+  const idx = Math.min(sortedNums.length - 1, Math.max(0, Math.floor(sortedNums.length * p)));
+  return sortedNums[idx];
+}
+
+function buildVisualLines(items) {
+  if (!items || items.length === 0) return [];
+
+  // Ordena de cima para baixo (y decrescente no sistema de coordenadas do PDF) e esquerda para direita
+  const ordered = [...items].sort((a, b) => {
+    const tol = Math.max(2.5, Math.min(a.fontHeight, b.fontHeight) * 0.42);
+    if (Math.abs(a.y - b.y) <= tol) {
+      return a.x - b.x;
+    }
+    return b.y - a.y;
+  });
+
+  const lines = [];
+  for (const item of ordered) {
+    const lastLine = lines[lines.length - 1];
+    const baselineTolerance = Math.max(2.5, Math.min(lastLine?.maxFontHeight || item.fontHeight, item.fontHeight) * 0.45);
+
+    if (lastLine && Math.abs(lastLine.y - item.y) <= baselineTolerance) {
+      lastLine.items.push(item);
+      lastLine.maxFontHeight = Math.max(lastLine.maxFontHeight, item.fontHeight);
+      lastLine.y = (lastLine.y * (lastLine.items.length - 1) + item.y) / lastLine.items.length;
+    } else {
+      lines.push({
+        y: item.y,
+        maxFontHeight: item.fontHeight,
+        items: [item],
+      });
+    }
+  }
+
+  return lines
+    .map((line) => {
+      line.items.sort((a, b) => a.x - b.x);
+      let lineText = '';
+      let xStart = Infinity;
+      let xEnd = -Infinity;
+
+      for (let i = 0; i < line.items.length; i++) {
+        const cur = line.items[i];
+        const prev = line.items[i - 1];
+        if (cur.x < xStart) xStart = cur.x;
+        if (cur.right > xEnd) xEnd = cur.right;
+
+        if (prev) {
+          const gap = cur.x - prev.right;
+          const endsSpace = /\s$/.test(lineText);
+          const startsSpace = /^\s/.test(cur.str);
+          const punctBoundary = /[.,;:!?)]$/.test(lineText) && /^[A-Za-zÀ-ÿ0-9(]/.test(cur.str) && gap > 0.4;
+          const needsSpace =
+            !endsSpace &&
+            !startsSpace &&
+            (gap > Math.max(1.1, cur.fontHeight * 0.1) || prev.hasEOL || punctBoundary);
+          if (needsSpace) lineText += ' ';
+        }
+        lineText += cur.str;
+      }
+
+      const cleanText = normalizeWhitespace(lineText.replace(/\u00AD/g, ''));
+      return {
+        y: line.y,
+        xStart: Number.isFinite(xStart) ? xStart : 0,
+        xEnd: Number.isFinite(xEnd) ? xEnd : 0,
+        width: Number.isFinite(xStart) && Number.isFinite(xEnd) ? Math.max(0, xEnd - xStart) : 0,
+        fontHeight: line.maxFontHeight,
+        text: cleanText,
+      };
+    })
+    .filter((l) => l.text.length > 0);
+}
+
+function splitIntoReadingZones(positioned, medianFontHeight, pageMinX, pageMaxX) {
+  const pageWidth = Math.max(1, pageMaxX - pageMinX);
+  const bodyItems = positioned.filter((it) => it.fontHeight <= medianFontHeight * 1.28);
+
+  if (bodyItems.length < 18 || pageWidth < 260) {
+    return [positioned];
+  }
+
+  // Procura um canal vertical limpo (gutter) no centro da página indicando texto em 2 colunas
+  let bestGutter = null;
+  let bestScore = -1;
+
+  for (let frac = 0.4; frac <= 0.6; frac += 0.02) {
+    const gx = pageMinX + pageWidth * frac;
+    let leftCount = 0;
+    let rightCount = 0;
+    let crossCount = 0;
+
+    for (const it of bodyItems) {
+      if (it.right <= gx + 4) {
+        leftCount += 1;
+      } else if (it.x >= gx - 4) {
+        rightCount += 1;
+      } else {
+        crossCount += 1;
+      }
+    }
+
+    const minSide = Math.min(leftCount, rightCount);
+    const crossRatio = crossCount / Math.max(1, bodyItems.length);
+    if (minSide >= 8 && crossRatio <= 0.06 && crossCount <= 5) {
+      const balanceScore = minSide - crossCount * 6;
+      if (balanceScore > bestScore) {
+        bestScore = balanceScore;
+        bestGutter = gx;
+      }
+    }
+  }
+
+  if (bestGutter === null) {
+    return [positioned];
+  }
+
+  // Determina a faixa vertical onde as duas colunas coexistem
+  const leftItems = [];
+  const rightItems = [];
+  const crossingItems = [];
+
+  for (const it of positioned) {
+    if (it.right <= bestGutter + 6) {
+      leftItems.push(it);
+    } else if (it.x >= bestGutter - 6) {
+      rightItems.push(it);
+    } else {
+      crossingItems.push(it);
+    }
+  }
+
+  const colYs = [...leftItems, ...rightItems].map((i) => i.y);
+  const colMaxY = Math.max(...colYs);
+  const colMinY = Math.min(...colYs);
+  const colMidY = (colMaxY + colMinY) / 2;
+
+  const topSpan = [];
+  const bottomSpan = [];
+  for (const it of crossingItems) {
+    if (it.y >= colMidY) {
+      topSpan.push(it);
+    } else {
+      bottomSpan.push(it);
+    }
+  }
+
+  // Se houver título largo acima das colunas, separa também itens acima do topSpan
+  const zones = [];
+  if (topSpan.length > 0) {
+    const topThresholdY = Math.min(...topSpan.map((i) => i.y)) - medianFontHeight * 0.4;
+    const headerGroup = [
+      ...topSpan,
+      ...leftItems.filter((i) => i.y > topThresholdY),
+      ...rightItems.filter((i) => i.y > topThresholdY),
+    ];
+    const remainingLeft = leftItems.filter((i) => i.y <= topThresholdY);
+    const remainingRight = rightItems.filter((i) => i.y <= topThresholdY);
+    zones.push(headerGroup);
+    if (remainingLeft.length > 0) zones.push(remainingLeft);
+    if (remainingRight.length > 0) zones.push(remainingRight);
+  } else {
+    if (leftItems.length > 0) zones.push(leftItems);
+    if (rightItems.length > 0) zones.push(rightItems);
+  }
+
+  if (bottomSpan.length > 0) {
+    zones.push(bottomSpan);
+  }
+
+  return zones;
+}
+
+function isStandalonePageNumber(line, pageMinY, pageMaxY) {
+  const pageHeight = Math.max(1, pageMaxY - pageMinY);
+  const nearTop = pageMaxY - line.y <= pageHeight * 0.075;
+  const nearBottom = line.y - pageMinY <= pageHeight * 0.075;
+  if (!nearTop && !nearBottom) return false;
+  return /^[-–—•·\s]*(?:p[aá]g\.?\s*)?\d{1,4}[-–—•·\s]*$/i.test(line.text);
+}
+
+function linesToBookBlocks(formattedLines, medianFontHeight, pageMinY, pageMaxY) {
+  const cleanLines = formattedLines.filter((l) => !isStandalonePageNumber(l, pageMinY, pageMaxY));
+  if (cleanLines.length === 0) return [];
+
+  // Calcula margens da coluna e espaçamento mediano entre linhas do corpo do texto
+  const bodyLines = cleanLines.filter((l) => l.fontHeight <= medianFontHeight * 1.2 && l.text.length >= 12);
+  const refLines = bodyLines.length >= 3 ? bodyLines : cleanLines;
+
+  const sortedLefts = refLines.map((l) => l.xStart).sort((a, b) => a - b);
+  const sortedRights = refLines.map((l) => l.xEnd).sort((a, b) => a - b);
+  const colLeftMargin = percentile(sortedLefts, 0.2);
+  const colRightMargin = percentile(sortedRights, 0.85);
+  const colWidth = Math.max(100, colRightMargin - colLeftMargin);
+
+  const lineSteps = [];
+  for (let i = 1; i < cleanLines.length; i++) {
+    const gap = Math.abs(cleanLines[i - 1].y - cleanLines[i].y);
+    if (gap >= medianFontHeight * 0.85 && gap <= medianFontHeight * 2.8) {
+      lineSteps.push(gap);
+    }
+  }
+  lineSteps.sort((a, b) => a - b);
+  const medianLineStep = lineSteps.length > 0 ? percentile(lineSteps, 0.5) : medianFontHeight * 1.35;
+
+  const blocks = [];
+  let currentBlock = null;
+
+  for (let i = 0; i < cleanLines.length; i++) {
+    const line = cleanLines[i];
+    const prev = cleanLines[i - 1];
+    const verticalGap = prev ? Math.abs(prev.y - line.y) : 0;
+
+    const isAllCapsHeading =
+      line.text.length >= 4 &&
+      line.text.length <= 85 &&
+      line.text === line.text.toUpperCase() &&
+      /[A-ZÁÀÂÃÉÊÍÓÔÕÚÇ]/.test(line.text) &&
+      !/^\d+[\s\d.,/%-]*$/.test(line.text) &&
+      (!prev || verticalGap >= medianLineStep * 1.15);
+
+    const isHeading =
+      (line.fontHeight >= medianFontHeight * 1.2 && line.text.length <= 180) || isAllCapsHeading;
+
+    const isListItem =
+      !isHeading && /^(?:[•●▪◦‣–—-]\s+|\d{1,3}[.)]\s+|[a-zA-Z][.)]\s+)/.test(line.text);
+
+    const blockType = isHeading ? 'heading' : isListItem ? 'list-item' : 'paragraph';
+
+    const hasParagraphGap = Boolean(prev && verticalGap > medianLineStep * 1.34);
+    const hasBookIndent =
+      !isHeading &&
+      !isListItem &&
+      line.xStart - colLeftMargin >= Math.max(8, line.fontHeight * 0.85) &&
+      line.xStart - colLeftMargin <= colWidth * 0.28;
+    const prevEndedParagraph =
+      Boolean(prev) &&
+      prev.xEnd < colRightMargin - colWidth * 0.14 &&
+      /[.!?:»”"…]$/.test(prev.text) &&
+      /^[A-ZÁÀÂÃÉÊÍÓÔÕÚÇ0-9“"«(]/.test(line.text);
+
+    const startsNewBlock =
+      !currentBlock ||
+      isListItem ||
+      blockType !== currentBlock.type ||
+      hasParagraphGap ||
+      hasBookIndent ||
+      prevEndedParagraph;
+
+    if (startsNewBlock) {
+      if (currentBlock) blocks.push(currentBlock);
+      currentBlock = {
+        type: blockType,
+        text: line.text,
+      };
+    } else {
+      // Une palavra hifenizada no fim da linha anterior
+      if (
+        /[a-zA-Záàâãéêíóôõúç]-$/.test(currentBlock.text) &&
+        /^[a-zàâãéêíóôõúç]/.test(line.text)
+      ) {
+        currentBlock.text = currentBlock.text.slice(0, -1) + line.text;
+      } else {
+        currentBlock.text += ' ' + line.text;
+      }
+    }
+  }
+
+  if (currentBlock) blocks.push(currentBlock);
+  return blocks;
+}
+
 /**
- * Reconstrói parágrafos e títulos limpos a partir dos itens de texto de uma página do PDF.js.
+ * Reconstrói parágrafos, títulos e listas em formato limpo de livro a partir dos itens de texto do PDF.js.
+ * Suporta páginas de 1 ou 2 colunas, detecta recuo de parágrafo, filtra números de página isolados
+ * e une palavras hifenizadas nas quebras de linha.
  * @param {{ items: Array<any> }} textContent
- * @returns {{ blocks: Array<{ type: 'heading' | 'paragraph', text: string }>, fullText: string }}
+ * @returns {{ blocks: Array<{ type: 'heading' | 'paragraph' | 'list-item', text: string }>, fullText: string }}
  */
 export function extractReflowBlocks(textContent) {
   const rawItems = (textContent?.items || []).filter(
@@ -36,103 +312,50 @@ export function extractReflowBlocks(textContent) {
     return { blocks: [], fullText: '' };
   }
 
-  // Extrai coordenadas visuais (x, y, fontHeight) de cada fragmento
+  // Extrai coordenadas visuais (x, y, width, fontHeight) de cada fragmento
   const positioned = rawItems.map((item) => {
     const t = item.transform || [1, 0, 0, 1, 0, 0];
     const fontHeight = Math.max(6, Math.hypot(t[2], t[3]) || Math.abs(t[0]) || 12);
+    const x = t[4] || 0;
+    const y = t[5] || 0;
+    const width = item.width > 0 ? item.width : item.str.length * fontHeight * 0.52;
     return {
       str: item.str,
-      x: t[4] || 0,
-      y: t[5] || 0,
-      width: item.width || 0,
+      x,
+      y,
+      width,
+      right: x + width,
       fontHeight,
       hasEOL: Boolean(item.hasEOL),
     };
   });
 
-  // Calcula altura mediana de fonte da página para diferenciar títulos do corpo de texto
-  const sortedHeights = positioned.map((p) => p.fontHeight).sort((a, b) => a - b);
-  const medianFontHeight = sortedHeights[Math.floor(sortedHeights.length * 0.5)] || 12;
+  // Altura mediana de fonte ponderada pelo volume de texto para identificar o corpo do livro
+  const weightedHeights = [];
+  let pageMinX = Infinity;
+  let pageMaxX = -Infinity;
+  let pageMinY = Infinity;
+  let pageMaxY = -Infinity;
 
-  // Agrupa fragmentos em linhas visuais com tolerância de baseline
-  const lines = [];
-  for (const item of positioned) {
-    const lastLine = lines[lines.length - 1];
-    const baselineTolerance = Math.max(3, item.fontHeight * 0.42);
-
-    if (lastLine && Math.abs(lastLine.y - item.y) <= baselineTolerance) {
-      lastLine.items.push(item);
-      lastLine.maxFontHeight = Math.max(lastLine.maxFontHeight, item.fontHeight);
-    } else {
-      lines.push({
-        y: item.y,
-        maxFontHeight: item.fontHeight,
-        items: [item],
-      });
-    }
+  for (const p of positioned) {
+    if (p.x < pageMinX) pageMinX = p.x;
+    if (p.right > pageMaxX) pageMaxX = p.right;
+    if (p.y < pageMinY) pageMinY = p.y;
+    if (p.y > pageMaxY) pageMaxY = p.y;
+    const weight = Math.max(1, Math.min(8, Math.ceil(p.str.trim().length / 8)));
+    for (let k = 0; k < weight; k++) weightedHeights.push(p.fontHeight);
   }
+  weightedHeights.sort((a, b) => a - b);
+  const medianFontHeight = percentile(weightedHeights, 0.5) || 12;
 
-  // Monta o texto de cada linha respeitando espaçamento horizontal entre colunas/palavras
-  const formattedLines = lines
-    .map((line) => {
-      line.items.sort((a, b) => a.x - b.x);
-      let lineText = '';
-      for (let i = 0; i < line.items.length; i++) {
-        const cur = line.items[i];
-        const prev = line.items[i - 1];
-        if (prev) {
-          const prevEnd = prev.x + prev.width;
-          const gap = cur.x - prevEnd;
-          const needsSpace =
-            (gap > cur.fontHeight * 0.11 || prev.hasEOL) &&
-            !lineText.endsWith(' ') &&
-            !cur.str.startsWith(' ');
-          if (needsSpace) lineText += ' ';
-        }
-        lineText += cur.str;
-      }
-      return {
-        y: line.y,
-        fontHeight: line.maxFontHeight,
-        text: normalizeWhitespace(lineText),
-      };
-    })
-    .filter((l) => l.text.length > 0);
-
-  // Agrupa linhas em parágrafos ou títulos com base na distância vertical e mudança de fonte
+  const zones = splitIntoReadingZones(positioned, medianFontHeight, pageMinX, pageMaxX);
   const blocks = [];
-  let currentBlock = null;
 
-  for (let i = 0; i < formattedLines.length; i++) {
-    const line = formattedLines[i];
-    const prev = formattedLines[i - 1];
-    const isHeading = line.fontHeight >= medianFontHeight * 1.24 && line.text.length <= 160;
-    const verticalGap = prev ? Math.abs(prev.y - line.y) : 0;
-    const expectedLineStep = prev ? Math.max(prev.fontHeight, line.fontHeight) * 1.55 : 0;
-
-    const startsNewBlock =
-      !currentBlock ||
-      isHeading !== (currentBlock.type === 'heading') ||
-      (prev && verticalGap > expectedLineStep) ||
-      (prev && /^[•\-–—▪◦]\s|^\d+[.)]\s/.test(line.text));
-
-    if (startsNewBlock) {
-      if (currentBlock) blocks.push(currentBlock);
-      currentBlock = {
-        type: isHeading ? 'heading' : 'paragraph',
-        text: line.text,
-      };
-    } else {
-      // Une palavra hifenizada no fim da linha anterior
-      if (/[a-zA-Záàâãéêíóôõúç]-$/.test(currentBlock.text) && /^[a-zA-Záàâãéêíóôõúç]/.test(line.text)) {
-        currentBlock.text = currentBlock.text.slice(0, -1) + line.text;
-      } else {
-        currentBlock.text += ' ' + line.text;
-      }
-    }
+  for (const zoneItems of zones) {
+    const lines = buildVisualLines(zoneItems);
+    const zoneBlocks = linesToBookBlocks(lines, medianFontHeight, pageMinY, pageMaxY);
+    blocks.push(...zoneBlocks);
   }
-
-  if (currentBlock) blocks.push(currentBlock);
 
   const fullText = blocks.map((b) => b.text).join('\n\n');
   return { blocks, fullText };

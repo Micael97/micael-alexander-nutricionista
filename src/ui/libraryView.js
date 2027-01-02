@@ -306,27 +306,30 @@ export function createLibraryView(container, callbacks) {
       `;
     }
 
-    // 2. Resultados em livros NÃO indexados via Google Drive fullText + nome (pasta ou Todo o Drive)
+    // 2. Resultados em livros NÃO indexados via Servidor Seguro (Firebase) ou Google Drive fullText
     let driveSection = '';
-    if (state.driveConfigured) {
+    if (state.proxyActive || state.driveConfigured) {
       const nonIndexedDriveHits = driveSearchResults.filter((f) => !indexedIds.has(f.id));
-      const scopeToggleHtml = `
+      const scopeToggleHtml =
+        !state.proxyActive || state.driveConnected
+          ? `
         <div class="translation-lang-group" role="group" aria-label="Escopo da busca no Google Drive">
           <button type="button" class="translation-lang-btn ${driveSearchScope === 'all' ? 'is-active' : ''}" data-drive-scope="all">Todo o Drive</button>
           <button type="button" class="translation-lang-btn ${driveSearchScope === 'folder' ? 'is-active' : ''}" data-drive-scope="folder">Só esta pasta</button>
         </div>
-      `;
+      `
+          : '';
 
       if (searchingDrive) {
         driveSection = `
           <div class="search-results-block search-results-block--drive">
             <div class="search-results-panel__head">
-              <strong>Pesquisando “${escapeHtml(q)}” em ${driveSearchScope === 'all' ? 'todo o Google Drive' : 'livros não indexados da pasta'}...</strong>
+              <strong>Buscando “${escapeHtml(q)}” em livros não indexados...</strong>
               ${scopeToggleHtml}
             </div>
           </div>
         `;
-      } else if (!state.driveConnected && driveSearchResults.length === 0 && !driveSearchError) {
+      } else if (!state.proxyActive && !state.driveConnected && driveSearchResults.length === 0 && !driveSearchError) {
         driveSection = `
           <div class="search-results-block search-results-block--drive">
             <div class="search-results-panel__head">
@@ -335,7 +338,7 @@ export function createLibraryView(container, callbacks) {
             </div>
             <div class="drive-search-cta-row">
               <p class="form-hint" style="margin: 0;">
-                Clique em <strong>Buscar</strong> (ou escolha um termo) para pesquisar “${escapeHtml(q)}” também em livros não indexados e em outras pastas do seu Google Drive.
+                Clique em <strong>Buscar</strong> (ou escolha um termo) para pesquisar “${escapeHtml(q)}” também em livros não indexados.
               </p>
               <button type="button" class="btn btn--secondary btn--sm" id="btn-search-drive-non-indexed">
                 Buscar no Google Drive
@@ -348,7 +351,7 @@ export function createLibraryView(container, callbacks) {
           <div class="search-results-block search-results-block--drive">
             <div class="search-results-panel__head">
               <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
-                <strong>Busca no Google Drive</strong>
+                <strong>Busca nos livros não indexados</strong>
                 <button type="button" class="btn btn--secondary btn--sm" id="btn-search-drive-non-indexed">Tentar novamente</button>
               </div>
               ${scopeToggleHtml}
@@ -360,17 +363,17 @@ export function createLibraryView(container, callbacks) {
         const driveHitsHtml = nonIndexedDriveHits
           .map(
             (file, idx) => `
-            <div class="drive-hit-row">
+            <div class="drive-hit-row" data-drive-hit-open="${idx}" role="button" tabindex="0" title="Abrir diretamente na página onde “${escapeHtml(q)}” aparece">
               <div class="drive-hit-row__info">
                 <div style="display: flex; align-items: center; gap: 6px; min-width: 0;">
                   <span class="search-hit-card__file">${highlightAccentInsensitive(file.name, q)}</span>
                   ${file.inMainFolder === false ? '<span class="stage-tag">Outra pasta</span>' : ''}
                 </div>
-                <span class="form-hint">Encontrado no Google Drive (conteúdo ou título) · ainda não indexado localmente</span>
+                <span class="form-hint">Contém “${escapeHtml(q)}” (sem precisar indexar) · clique para abrir direto na página</span>
               </div>
               <div class="drive-hit-row__actions">
-                <button type="button" class="btn btn--secondary btn--sm" data-drive-hit-index="${idx}">Indexar p/ ver páginas</button>
-                <button type="button" class="btn btn--primary btn--sm" data-drive-hit-open="${idx}">Abrir</button>
+                <button type="button" class="btn btn--ghost btn--sm" data-drive-hit-index="${idx}">Indexar</button>
+                <button type="button" class="btn btn--primary btn--sm" data-drive-hit-open="${idx}">Ir para página →</button>
               </div>
             </div>
           `
@@ -381,7 +384,7 @@ export function createLibraryView(container, callbacks) {
           <div class="search-results-block search-results-block--drive">
             <div class="search-results-panel__head">
               <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
-                <strong>Livros não indexados (${driveSearchScope === 'all' ? 'Todo o Drive' : 'Esta pasta'})</strong>
+                <strong>Livros não indexados com “${escapeHtml(q)}”</strong>
                 <span class="status-pill status-pill--ok">${nonIndexedDriveHits.length} ${nonIndexedDriveHits.length === 1 ? 'livro' : 'livros'}</span>
               </div>
               ${scopeToggleHtml}
@@ -394,7 +397,7 @@ export function createLibraryView(container, callbacks) {
           <div class="search-results-block search-results-block--drive">
             <div class="search-results-panel__head">
               <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
-                <strong>Livros não indexados (${driveSearchScope === 'all' ? 'Todo o Drive' : 'Esta pasta'})</strong>
+                <strong>Livros não indexados</strong>
                 <span class="stage-tag">0 livros extras com “${escapeHtml(q)}”</span>
               </div>
               ${scopeToggleHtml}
@@ -739,7 +742,7 @@ export function createLibraryView(container, callbacks) {
       btn.addEventListener('click', () => {
         const idx = Number(btn.getAttribute('data-search-hit-idx'));
         const hit = searchResults[idx];
-        if (hit) callbacks.onOpenSearchHit?.(hit);
+        if (hit) callbacks.onOpenSearchHit?.({ ...hit, searchQuery: searchQuery.trim() });
       });
     });
 
@@ -747,16 +750,28 @@ export function createLibraryView(container, callbacks) {
       await runDriveFullTextSearch(lastState || state, { interactive: true });
     });
 
-    searchRoot?.querySelectorAll('[data-drive-hit-open]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const idx = Number(btn.getAttribute('data-drive-hit-open'));
+    searchRoot?.querySelectorAll('[data-drive-hit-open]').forEach((el) => {
+      const openHit = (e) => {
+        if (e.target?.closest?.('[data-drive-hit-index]')) return;
+        e.stopPropagation();
+        const idx = Number(el.getAttribute('data-drive-hit-open'));
         const file = nonIndexedDriveHits[idx];
-        if (file) callbacks.onOpenFile?.(file);
-      });
+        if (file) callbacks.onOpenFile?.(file, { searchQuery: searchQuery.trim() });
+      };
+      el.addEventListener('click', openHit);
+      if (el.tagName !== 'BUTTON') {
+        el.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            openHit(e);
+          }
+        });
+      }
     });
 
     searchRoot?.querySelectorAll('[data-drive-hit-index]').forEach((btn) => {
-      btn.addEventListener('click', () => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
         const idx = Number(btn.getAttribute('data-drive-hit-index'));
         const file = nonIndexedDriveHits[idx];
         if (file) callbacks.onIndexFile?.(file);
@@ -778,7 +793,10 @@ export function createLibraryView(container, callbacks) {
       btn.addEventListener('click', () => {
         const fileId = btn.getAttribute('data-open-file-id');
         const target = combinedFiles.find((f) => f.id === fileId);
-        if (target) callbacks.onOpenFile?.(target);
+        const activeTerm = searchQuery.trim();
+        if (target) {
+          callbacks.onOpenFile?.(target, activeTerm.length >= 2 ? { searchQuery: activeTerm } : undefined);
+        }
       });
     });
 

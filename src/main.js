@@ -836,7 +836,8 @@ async function refreshProxyLibrary({ forceRefresh = false, silent = false } = {}
   }
 }
 
-async function openAnyFile(file, explicitPage = null) {
+async function openAnyFile(file, explicitPage = null, { searchQuery = '' } = {}) {
+  const cleanSearch = String(searchQuery || '').trim();
   if (file?.source === 'local') {
     const bytes = localPdfBytesMap.get(file.id);
     if (!bytes) {
@@ -847,15 +848,23 @@ async function openAnyFile(file, explicitPage = null) {
     const currentReaderState = readerView.getState();
     if (currentReaderState.file?.id === file.id && currentReaderState.totalPages > 0) {
       switchTab('reader');
-      await readerView.jumpToPage(targetPage);
+      if (explicitPage) {
+        await readerView.jumpToPage(targetPage);
+      }
+      if (cleanSearch.length >= 2) {
+        readerView.searchAndJumpToTerm(cleanSearch, { autoJump: !explicitPage });
+      }
       return;
     }
     switchTab('reader');
     readerView.setPendingFile(file, targetPage);
     await readerView.loadBytes(file, new Uint8Array(bytes), targetPage, getHighlightsForFile(file.id));
+    if (cleanSearch.length >= 2) {
+      readerView.searchAndJumpToTerm(cleanSearch, { autoJump: !explicitPage });
+    }
     return;
   }
-  await openDrivePdf(file, explicitPage);
+  await openDrivePdf(file, explicitPage, { searchQuery: cleanSearch });
 }
 
 function shouldUseProxyForFile(file) {
@@ -867,14 +876,20 @@ function shouldUseProxyForFile(file) {
   return file.inMainFolder !== false;
 }
 
-async function openDrivePdf(file, explicitPage = null) {
+async function openDrivePdf(file, explicitPage = null, { searchQuery = '' } = {}) {
+  const cleanSearch = String(searchQuery || '').trim();
   const savedProgress = state.progressMap[file.id];
-  const targetPage = explicitPage || savedProgress?.lastPage || 1;
+  const targetPage = explicitPage || (cleanSearch.length >= 2 ? 1 : savedProgress?.lastPage || 1);
 
   const currentReaderState = readerView.getState();
   if (currentReaderState.file?.id === file.id && currentReaderState.totalPages > 0) {
     switchTab('reader');
-    await readerView.jumpToPage(targetPage);
+    if (explicitPage) {
+      await readerView.jumpToPage(targetPage);
+    }
+    if (cleanSearch.length >= 2) {
+      readerView.searchAndJumpToTerm(cleanSearch, { autoJump: !explicitPage });
+    }
     return;
   }
 
@@ -883,9 +898,18 @@ async function openDrivePdf(file, explicitPage = null) {
 
   const cachedBytes = await getCachedPdfBytes(file.id, file.modifiedTime || '');
   if (cachedBytes) {
-    readerView.showLoading(`Abrindo "${file.name}"`, 'Carregando do cache local do dispositivo...', 75);
+    readerView.showLoading(
+      `Abrindo "${file.name}"`,
+      cleanSearch.length >= 2
+        ? `Carregando do cache e localizando “${cleanSearch}”...`
+        : 'Carregando do cache local do dispositivo...',
+      75
+    );
     state.pendingOpenAfterReconnect = null;
     await readerView.loadBytes(file, cachedBytes, targetPage, getHighlightsForFile(file.id));
+    if (cleanSearch.length >= 2) {
+      readerView.searchAndJumpToTerm(cleanSearch, { autoJump: !explicitPage });
+    }
     return;
   }
 
@@ -900,7 +924,11 @@ async function openDrivePdf(file, explicitPage = null) {
   const useProxy = shouldUseProxyForFile(file);
   readerView.showLoading(
     `Baixando "${file.name}"`,
-    useProxy ? 'Baixando pelo servidor seguro (Firebase)...' : 'Conectando ao Google Drive...',
+    cleanSearch.length >= 2
+      ? `Baixando livro para ir direto à página de “${cleanSearch}”...`
+      : useProxy
+        ? 'Baixando pelo servidor seguro (Firebase)...'
+        : 'Conectando ao Google Drive...',
     10
   );
 
@@ -936,6 +964,9 @@ async function openDrivePdf(file, explicitPage = null) {
     }
     state.pendingOpenAfterReconnect = null;
     await readerView.loadBytes(file, bytes, targetPage, getHighlightsForFile(file.id));
+    if (cleanSearch.length >= 2) {
+      readerView.searchAndJumpToTerm(cleanSearch, { autoJump: !explicitPage });
+    }
   } catch (err) {
     if (
       !useProxy &&
@@ -958,7 +989,7 @@ async function openDrivePdf(file, explicitPage = null) {
     readerView.showError(
       'Erro ao baixar o PDF',
       err?.message || 'Verifique sua conexão e tente novamente.',
-      { onRetry: () => openDrivePdf(file, targetPage) }
+      { onRetry: () => openDrivePdf(file, targetPage, { searchQuery: cleanSearch }) }
     );
   }
 }
@@ -1133,9 +1164,10 @@ async function handleOpenSearchHit(hit) {
   if (!hit?.fileId) return;
   const combined = [...state.localSessionFiles, ...state.files];
   const matched = combined.find((f) => f.id === hit.fileId);
+  const searchOpt = hit.searchQuery ? { searchQuery: hit.searchQuery } : {};
 
   if (matched) {
-    await openAnyFile(matched, hit.pageNumber);
+    await openAnyFile(matched, hit.pageNumber, searchOpt);
     return;
   }
 
@@ -1146,7 +1178,8 @@ async function handleOpenSearchHit(hit) {
 
   await openDrivePdf(
     { id: hit.fileId, name: hit.fileName || 'Documento.pdf', source: 'proxy', inMainFolder: true },
-    hit.pageNumber
+    hit.pageNumber,
+    searchOpt
   );
 }
 
@@ -2028,7 +2061,7 @@ const libraryView = createLibraryView(panels.library, {
   onRefreshProxy: () => refreshProxyLibrary({ forceRefresh: true, silent: false }),
   onConnectDrive: () => handleConnectOrReconnectDrive({ interactive: true }),
   onRefreshDrive: () => refreshProxyLibrary({ forceRefresh: true, silent: false }),
-  onOpenFile: (file) => openAnyFile(file),
+  onOpenFile: (file, opts) => openAnyFile(file, null, opts),
   onOpenLocalFile: openLocalPdf,
   onIndexFile: handleIndexPdf,
   onCancelIndexing: handleCancelIndexing,

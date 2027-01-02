@@ -506,8 +506,9 @@ export class LazyPdfReader {
   /**
    * Pesquisa palavras ou frases em todas as páginas do PDF aberto atualmente,
    * processando em lotes leves para não travar a interface em livros extensos.
+   * Dispara `onFirstHit(hit)` assim que a primeira ocorrência é encontrada para salto imediato de página.
    */
-  async searchInDocument(query, { signal, onProgress, maxHits = 300 } = {}) {
+  async searchInDocument(query, { signal, onProgress, onFirstHit, maxHits = 300 } = {}) {
     const cleanQuery = String(query || '').trim();
     if (!this.pdfDoc || cleanQuery.length < 2) {
       return { totalMatches: 0, pagesWithMatches: 0, hits: [], truncated: false };
@@ -517,7 +518,8 @@ export class LazyPdfReader {
     const hits = [];
     let pagesWithMatches = 0;
     let truncated = false;
-    const BATCH_SIZE = 8;
+    let firstHitNotified = false;
+    const BATCH_SIZE = 6;
 
     for (let pageNum = 1; pageNum <= total; pageNum += 1) {
       if (signal?.aborted) {
@@ -556,13 +558,19 @@ export class LazyPdfReader {
             const snippetBefore = (ctxStart > 0 ? '…' : '') + pageText.slice(ctxStart, m.start).replace(/\s+/g, ' ');
             const matchText = pageText.slice(m.start, m.end).replace(/\s+/g, ' ');
             const snippetAfter = pageText.slice(m.end, ctxEnd).replace(/\s+/g, ' ') + (ctxEnd < pageText.length ? '…' : '');
-            hits.push({
+            const hitObj = {
               pageNumber: pageNum,
               matchIndexOnPage: idx,
               snippetBefore,
               matchText,
               snippetAfter,
-            });
+            };
+            hits.push(hitObj);
+
+            if (!firstHitNotified) {
+              firstHitNotified = true;
+              onFirstHit?.(hitObj);
+            }
           }
         }
       }

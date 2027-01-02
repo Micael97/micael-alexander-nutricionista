@@ -225,12 +225,19 @@ export function createReaderView(container, callbacks) {
           </div>
         </div>
 
-        <!-- Modo 2: Leitura (Refluxo) — Paginado Horizontalmente (Kindle-style) -->
+        <!-- Modo 2: Leitura em Formato de Livro (Refluxo Editorial estilo Kindle) -->
         <div class="reflow-stage reflow-theme--${reflowPrefs.theme} is-hidden" id="reflow-stage">
           <div class="reflow-book-frame" id="reflow-book-frame">
+            <header class="reflow-book-header" id="reflow-book-header" aria-hidden="true">
+              <span class="reflow-book-header__title" id="reflow-book-title">Livro</span>
+              <span class="reflow-book-header__badge">Modo Livro</span>
+            </header>
             <div class="reflow-scroller" id="reflow-scroller">
               <article class="reflow-content" id="reflow-content" style="font-size: ${reflowPrefs.fontSize}px;"></article>
             </div>
+            <footer class="reflow-book-footer" id="reflow-book-footer" aria-hidden="true">
+              <span id="reflow-book-page-num">Página 1</span>
+            </footer>
             <div class="reflow-subpage-pill is-hidden" id="reflow-subpage-pill">Tela 1 / 1</div>
           </div>
         </div>
@@ -425,6 +432,8 @@ export function createReaderView(container, callbacks) {
     canvas: container.querySelector('#pdf-canvas'),
     textLayer: container.querySelector('#pdf-text-layer'),
     reflowStage: container.querySelector('#reflow-stage'),
+    reflowBookTitle: container.querySelector('#reflow-book-title'),
+    reflowBookPageNum: container.querySelector('#reflow-book-page-num'),
     reflowScroller: container.querySelector('#reflow-scroller'),
     reflowContent: container.querySelector('#reflow-content'),
     reflowSubpagePill: container.querySelector('#reflow-subpage-pill'),
@@ -589,7 +598,7 @@ export function createReaderView(container, callbacks) {
     }
   }
 
-  async function runDocumentSearch(rawQuery, { autoJump = true } = {}) {
+  async function runDocumentSearch(rawQuery, { autoJump = true, jumpFromStart = false } = {}) {
     if (!reader?.hasDocument()) return;
     const clean = String(rawQuery || '').trim();
     docSearchQuery = clean;
@@ -616,15 +625,25 @@ export function createReaderView(container, callbacks) {
     const signal = docSearchAbort.signal;
     docSearchHits = [];
     docSearchIndex = -1;
+    let jumpedOnFirst = false;
+
     reader.setSearchQuery(clean);
     if (displayMode === 'reflow') {
       renderReflowForCurrentPage({ keepSubPage: true });
     }
-    updateSearchControlsUi('Buscando...');
+    updateSearchControlsUi('Localizando...');
 
     try {
       const res = await reader.searchInDocument(clean, {
         signal,
+        onFirstHit: (firstHit) => {
+          if (signal.aborted || !autoJump || jumpedOnFirst) return;
+          if (!jumpFromStart && firstHit.pageNumber < reader.currentPage) return;
+          jumpedOnFirst = true;
+          docSearchHits = [firstHit];
+          docSearchIndex = 0;
+          goToSearchHit(0);
+        },
         onProgress: ({ currentPage, totalPages, found }) => {
           if (signal.aborted) return;
           const pct = Math.round((currentPage / Math.max(1, totalPages)) * 100);
@@ -642,8 +661,17 @@ export function createReaderView(container, callbacks) {
         return;
       }
 
-      // Escolhe a primeira ocorrência a partir da página atual (ou a primeira do livro)
-      const firstFromCurrent = docSearchHits.findIndex((h) => h.pageNumber >= reader.currentPage);
+      if (jumpedOnFirst) {
+        const curPageIdx = docSearchHits.findIndex((h) => h.pageNumber === reader.currentPage);
+        docSearchIndex = curPageIdx >= 0 ? curPageIdx : 0;
+        updateSearchControlsUi();
+        renderSearchResultsDropdown();
+        return;
+      }
+
+      const firstFromCurrent = jumpFromStart
+        ? 0
+        : docSearchHits.findIndex((h) => h.pageNumber >= reader.currentPage);
       const startIdx = firstFromCurrent >= 0 ? firstFromCurrent : 0;
       docSearchIndex = startIdx;
       updateSearchControlsUi();
@@ -676,6 +704,20 @@ export function createReaderView(container, callbacks) {
       searchEls.input.focus();
       searchEls.input.select();
     }, 30);
+  }
+
+  async function searchAndJumpToTerm(query, { autoJump = true } = {}) {
+    const clean = String(query || '').trim();
+    if (!reader?.hasDocument() || clean.length < 2) return;
+    setImmersiveMode(false);
+    hideSelectionMenu();
+    hideLookupPopover();
+    hidePageTranslatePanel();
+    els.pageHlDrawer.classList.add('is-hidden');
+    searchEls.bar.classList.remove('is-hidden');
+    searchEls.btnOpen.classList.add('is-active');
+    searchEls.input.value = clean;
+    await runDocumentSearch(clean, { autoJump, jumpFromStart: autoJump });
   }
 
   function closeReaderSearchBar({ clearMarks = true } = {}) {
@@ -836,8 +878,15 @@ export function createReaderView(container, callbacks) {
     if (displayMode !== 'reflow' || !reader?.hasDocument()) return;
 
     const pageNum = reader.currentPage;
+    if (els.reflowBookTitle) {
+      els.reflowBookTitle.textContent = String(currentFile?.name || 'Livro').replace(/\.pdf$/i, '');
+    }
+    if (els.reflowBookPageNum) {
+      els.reflowBookPageNum.textContent = `Página ${pageNum} de ${reader.totalPages || pageNum}`;
+    }
+
     els.reflowContent.style.transform = 'translateX(0px)';
-    els.reflowContent.innerHTML = `<p class="reflow-status">Extraindo texto da página ${pageNum}...</p>`;
+    els.reflowContent.innerHTML = `<p class="reflow-status">Formatando página ${pageNum} em modo livro...</p>`;
 
     try {
       const textContent = await reader.getPageTextContent(pageNum);
@@ -859,6 +908,9 @@ export function createReaderView(container, callbacks) {
             const inner = renderHighlightedBlockHtml(block.text, pageHighlights, docSearchQuery);
             if (block.type === 'heading') {
               return `<h3 class="reflow-heading">${inner}</h3>`;
+            }
+            if (block.type === 'list-item') {
+              return `<p class="reflow-list-item">${inner}</p>`;
             }
             return `<p class="reflow-paragraph">${inner}</p>`;
           })
@@ -1885,6 +1937,8 @@ export function createReaderView(container, callbacks) {
       pendingReflowAlignEnd = false;
       await reader.goToPage(pageNumber, { force: false });
     },
+
+    searchAndJumpToTerm,
 
     setPendingFile(file, targetPage = 1) {
       currentFile = file;
