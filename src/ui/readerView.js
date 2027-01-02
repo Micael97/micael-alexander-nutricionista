@@ -100,6 +100,14 @@ export function createReaderView(container, callbacks) {
   let pageTranslateShowOriginal = false;
   let pageTranslateLastResult = null;
 
+  // Estado de Busca de Palavras e Frases dentro do PDF aberto
+  let docSearchQuery = '';
+  let docSearchHits = [];
+  let docSearchIndex = -1;
+  let docSearchAbort = null;
+  let docSearchListOpen = false;
+  let docSearchDebounce = null;
+
   const quickColorDotsHtml = HIGHLIGHT_COLORS.map(
     (c) => `
       <button
@@ -121,6 +129,9 @@ export function createReaderView(container, callbacks) {
           </button>
           <h2 class="reader-doc-title" id="reader-doc-title">Nenhum documento aberto</h2>
           <div class="reader-doc-actions">
+            <button type="button" class="reader-icon-btn" id="btn-reader-search" title="Buscar palavra ou frase neste livro (Ctrl+F)" aria-label="Buscar palavra ou frase no livro">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+            </button>
             <button type="button" class="reader-page-hl-badge is-hidden" id="btn-page-highlights" title="Ver grifos desta página">
               <span id="page-hl-count">0</span> grifos
             </button>
@@ -176,6 +187,27 @@ export function createReaderView(container, callbacks) {
       </div>
 
       <div class="reader-stage" id="reader-stage" tabindex="0" aria-label="Área de leitura horizontal">
+        <!-- Barra flutuante de Busca por Palavra ou Frase no PDF atual -->
+        <aside class="reader-search-bar is-hidden" id="reader-search-bar" role="search" aria-label="Buscar palavra ou frase neste documento">
+          <form class="reader-search-bar__row" id="form-reader-search">
+            <svg class="reader-search-bar__icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+            <input
+              type="search"
+              id="input-reader-search"
+              class="reader-search-bar__input"
+              placeholder="Buscar palavra ou frase neste livro..."
+              autocomplete="off"
+              aria-label="Palavra ou frase para buscar"
+            />
+            <span class="reader-search-bar__counter" id="reader-search-counter"></span>
+            <button type="button" class="reader-search-bar__btn" id="btn-search-prev" title="Ocorrência anterior" aria-label="Ocorrência anterior" disabled>‹</button>
+            <button type="button" class="reader-search-bar__btn" id="btn-search-next" title="Próxima ocorrência" aria-label="Próxima ocorrência" disabled>›</button>
+            <button type="button" class="reader-search-bar__btn" id="btn-search-toggle-list" title="Mostrar lista de ocorrências" aria-label="Mostrar lista de ocorrências" disabled>☰</button>
+            <button type="button" class="reader-search-bar__btn" id="btn-search-close" title="Fechar busca (Esc)" aria-label="Fechar busca">×</button>
+          </form>
+          <div class="reader-search-results is-hidden" id="reader-search-results" role="region" aria-label="Lista de ocorrências encontradas"></div>
+        </aside>
+
         <!-- Botão discreto para mostrar barras quando em modo foco Kindle -->
         <button type="button" class="immersive-exit-pill is-hidden" id="btn-exit-immersive" aria-label="Mostrar controles do leitor">
           Menu · Pág. <span id="immersive-page-label">1</span>
@@ -455,6 +487,220 @@ export function createReaderView(container, callbacks) {
     googleLink: container.querySelector('#link-page-google-translate'),
   };
 
+  const searchEls = {
+    btnOpen: container.querySelector('#btn-reader-search'),
+    bar: container.querySelector('#reader-search-bar'),
+    form: container.querySelector('#form-reader-search'),
+    input: container.querySelector('#input-reader-search'),
+    counter: container.querySelector('#reader-search-counter'),
+    btnPrev: container.querySelector('#btn-search-prev'),
+    btnNext: container.querySelector('#btn-search-next'),
+    btnToggleList: container.querySelector('#btn-search-toggle-list'),
+    btnClose: container.querySelector('#btn-search-close'),
+    results: container.querySelector('#reader-search-results'),
+  };
+
+  function updateSearchControlsUi(statusText = '') {
+    const total = docSearchHits.length;
+    if (statusText) {
+      searchEls.counter.textContent = statusText;
+    } else if (!docSearchQuery) {
+      searchEls.counter.textContent = '';
+    } else if (total === 0) {
+      searchEls.counter.textContent = '0';
+    } else {
+      const current = docSearchIndex >= 0 ? docSearchIndex + 1 : 1;
+      searchEls.counter.textContent = `${current} / ${total}`;
+    }
+
+    const hasHits = total > 0;
+    searchEls.btnPrev.disabled = !hasHits;
+    searchEls.btnNext.disabled = !hasHits;
+    searchEls.btnToggleList.disabled = !hasHits;
+    searchEls.btnToggleList.classList.toggle('is-active', hasHits && docSearchListOpen);
+    searchEls.results.classList.toggle('is-hidden', !hasHits || !docSearchListOpen);
+  }
+
+  function renderSearchResultsDropdown() {
+    if (docSearchHits.length === 0) {
+      searchEls.results.innerHTML = '';
+      return;
+    }
+
+    searchEls.results.innerHTML = docSearchHits
+      .map(
+        (hit, i) => `
+          <button
+            type="button"
+            class="reader-search-hit ${i === docSearchIndex ? 'is-active' : ''}"
+            data-search-hit-idx="${i}"
+          >
+            <span class="reader-search-hit__page">Pág. ${hit.pageNumber}</span>
+            <span class="reader-search-hit__snippet">${escapeHtml(hit.snippetBefore)}<mark class="pdf-search-mark">${escapeHtml(hit.matchText)}</mark>${escapeHtml(hit.snippetAfter)}</span>
+          </button>
+        `
+      )
+      .join('');
+
+    searchEls.results.querySelectorAll('[data-search-hit-idx]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const idx = Number(btn.getAttribute('data-search-hit-idx'));
+        goToSearchHit(idx, { closeListOnMobile: true });
+      });
+    });
+  }
+
+  async function goToSearchHit(index, { closeListOnMobile = false } = {}) {
+    if (docSearchHits.length === 0) return;
+    const total = docSearchHits.length;
+    const nextIdx = ((index % total) + total) % total;
+    docSearchIndex = nextIdx;
+    const hit = docSearchHits[nextIdx];
+    updateSearchControlsUi();
+    renderSearchResultsDropdown();
+
+    if (closeListOnMobile && window.matchMedia('(max-width: 760px)').matches) {
+      docSearchListOpen = false;
+      updateSearchControlsUi();
+    }
+
+    if (hit && reader?.hasDocument()) {
+      pendingReflowAlignEnd = false;
+      if (reader.currentPage !== hit.pageNumber) {
+        await reader.goToPage(hit.pageNumber, { force: false });
+      } else {
+        reader.setSearchQuery(docSearchQuery);
+        if (displayMode === 'reflow') {
+          await renderReflowForCurrentPage({ keepSubPage: true });
+        }
+      }
+      window.setTimeout(() => {
+        const marks =
+          displayMode === 'reflow'
+            ? els.reflowContent.querySelectorAll('.pdf-search-mark')
+            : els.textLayer.querySelectorAll('.pdf-search-mark');
+        const targetMark = marks[hit.matchIndexOnPage] || marks[0];
+        if (targetMark) {
+          marks.forEach((m) => m.classList.remove('is-current-hit'));
+          targetMark.classList.add('is-current-hit');
+          targetMark.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' });
+        }
+      }, 90);
+    }
+  }
+
+  async function runDocumentSearch(rawQuery, { autoJump = true } = {}) {
+    if (!reader?.hasDocument()) return;
+    const clean = String(rawQuery || '').trim();
+    docSearchQuery = clean;
+
+    if (docSearchAbort) {
+      docSearchAbort.abort();
+      docSearchAbort = null;
+    }
+
+    if (clean.length < 2) {
+      docSearchHits = [];
+      docSearchIndex = -1;
+      docSearchListOpen = false;
+      reader.setSearchQuery('');
+      if (displayMode === 'reflow') {
+        renderReflowForCurrentPage({ keepSubPage: true });
+      }
+      updateSearchControlsUi(clean.length === 1 ? '2+ letras' : '');
+      renderSearchResultsDropdown();
+      return;
+    }
+
+    docSearchAbort = new AbortController();
+    const signal = docSearchAbort.signal;
+    docSearchHits = [];
+    docSearchIndex = -1;
+    reader.setSearchQuery(clean);
+    if (displayMode === 'reflow') {
+      renderReflowForCurrentPage({ keepSubPage: true });
+    }
+    updateSearchControlsUi('Buscando...');
+
+    try {
+      const res = await reader.searchInDocument(clean, {
+        signal,
+        onProgress: ({ currentPage, totalPages, found }) => {
+          if (signal.aborted) return;
+          const pct = Math.round((currentPage / Math.max(1, totalPages)) * 100);
+          updateSearchControlsUi(`${found > 0 ? `${found} · ` : ''}${pct}%`);
+        },
+      });
+      if (signal.aborted || res.aborted) return;
+
+      docSearchHits = res.hits || [];
+      if (docSearchHits.length === 0) {
+        docSearchIndex = -1;
+        docSearchListOpen = false;
+        updateSearchControlsUi('0 resultados');
+        renderSearchResultsDropdown();
+        return;
+      }
+
+      // Escolhe a primeira ocorrência a partir da página atual (ou a primeira do livro)
+      const firstFromCurrent = docSearchHits.findIndex((h) => h.pageNumber >= reader.currentPage);
+      const startIdx = firstFromCurrent >= 0 ? firstFromCurrent : 0;
+      docSearchIndex = startIdx;
+      updateSearchControlsUi();
+      renderSearchResultsDropdown();
+
+      if (autoJump) {
+        await goToSearchHit(startIdx);
+      }
+    } catch (err) {
+      if (!signal.aborted) {
+        console.warn('[readerView] Erro na busca dentro do PDF:', err);
+        updateSearchControlsUi('Erro');
+      }
+    }
+  }
+
+  function openReaderSearchBar() {
+    if (!reader?.hasDocument()) {
+      callbacks.onToast?.('Abra um livro primeiro para pesquisar palavras ou frases.', 'info');
+      return;
+    }
+    setImmersiveMode(false);
+    hideSelectionMenu();
+    hideLookupPopover();
+    hidePageTranslatePanel();
+    els.pageHlDrawer.classList.add('is-hidden');
+    searchEls.bar.classList.remove('is-hidden');
+    searchEls.btnOpen.classList.add('is-active');
+    window.setTimeout(() => {
+      searchEls.input.focus();
+      searchEls.input.select();
+    }, 30);
+  }
+
+  function closeReaderSearchBar({ clearMarks = true } = {}) {
+    window.clearTimeout(docSearchDebounce);
+    if (docSearchAbort) {
+      docSearchAbort.abort();
+      docSearchAbort = null;
+    }
+    searchEls.bar.classList.add('is-hidden');
+    searchEls.btnOpen.classList.remove('is-active');
+    docSearchListOpen = false;
+    if (clearMarks) {
+      docSearchQuery = '';
+      docSearchHits = [];
+      docSearchIndex = -1;
+      searchEls.input.value = '';
+      searchEls.results.innerHTML = '';
+      reader?.setSearchQuery('');
+      if (displayMode === 'reflow' && reader?.hasDocument()) {
+        renderReflowForCurrentPage({ keepSubPage: true });
+      }
+    }
+    updateSearchControlsUi();
+  }
+
   function setImmersiveMode(next) {
     if (!reader?.hasDocument()) next = false;
     isImmersive = Boolean(next);
@@ -610,7 +856,7 @@ export function createReaderView(container, callbacks) {
       } else {
         const blocksHtml = blocks
           .map((block) => {
-            const inner = renderHighlightedBlockHtml(block.text, pageHighlights);
+            const inner = renderHighlightedBlockHtml(block.text, pageHighlights, docSearchQuery);
             if (block.type === 'heading') {
               return `<h3 class="reflow-heading">${inner}</h3>`;
             }
@@ -1281,6 +1527,54 @@ export function createReaderView(container, callbacks) {
     }
   });
 
+  // Controles de Busca por Palavra e Frase no PDF aberto
+  searchEls.btnOpen?.addEventListener('click', () => {
+    if (searchEls.bar.classList.contains('is-hidden')) {
+      openReaderSearchBar();
+    } else {
+      closeReaderSearchBar({ clearMarks: true });
+    }
+  });
+
+  searchEls.btnClose?.addEventListener('click', () => closeReaderSearchBar({ clearMarks: true }));
+
+  searchEls.form?.addEventListener('submit', (e) => {
+    e.preventDefault();
+    window.clearTimeout(docSearchDebounce);
+    const val = searchEls.input.value.trim();
+    if (val && val === docSearchQuery && docSearchHits.length > 0) {
+      goToSearchHit(docSearchIndex + 1);
+    } else {
+      runDocumentSearch(val, { autoJump: true });
+    }
+  });
+
+  searchEls.input?.addEventListener('input', () => {
+    window.clearTimeout(docSearchDebounce);
+    const val = searchEls.input.value;
+    docSearchDebounce = window.setTimeout(() => {
+      runDocumentSearch(val, { autoJump: true });
+    }, 320);
+  });
+
+  searchEls.input?.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      closeReaderSearchBar({ clearMarks: true });
+    } else if (e.key === 'Enter' && e.shiftKey) {
+      e.preventDefault();
+      if (docSearchHits.length > 0) goToSearchHit(docSearchIndex - 1);
+    }
+  });
+
+  searchEls.btnPrev?.addEventListener('click', () => goToSearchHit(docSearchIndex - 1));
+  searchEls.btnNext?.addEventListener('click', () => goToSearchHit(docSearchIndex + 1));
+  searchEls.btnToggleList?.addEventListener('click', () => {
+    if (docSearchHits.length === 0) return;
+    docSearchListOpen = !docSearchListOpen;
+    updateSearchControlsUi();
+  });
+
   // Clique em grifo existente
   function handleHighlightClick(e) {
     if (hasActiveTextSelection()) return;
@@ -1301,7 +1595,11 @@ export function createReaderView(container, callbacks) {
   // Toque no centro do leitor alterna modo foco Kindle (apenas sem seleção e sem cliques em controles)
   els.stage.addEventListener('dblclick', (e) => {
     if (!reader.hasDocument() || hasActiveTextSelection()) return;
-    if (e.target?.closest?.('button, a, input, [data-highlight-id], #selection-context-menu, #translation-popover, #page-translate-panel, #page-hl-drawer')) {
+    if (
+      e.target?.closest?.(
+        'button, a, input, [data-highlight-id], #selection-context-menu, #translation-popover, #page-translate-panel, #page-hl-drawer, #reader-search-bar'
+      )
+    ) {
       return;
     }
     setImmersiveMode(!isImmersive);
@@ -1373,13 +1671,22 @@ export function createReaderView(container, callbacks) {
     e.target.value = '';
   });
 
-  // Teclado no PC
+  // Teclado no PC (incluindo Ctrl+F / Cmd+F para busca de palavras e frases no livro)
   window.addEventListener('keydown', (e) => {
     if (!isActiveTab || !reader.hasDocument()) return;
+
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
+      e.preventDefault();
+      openReaderSearchBar();
+      return;
+    }
+
     const tag = document.activeElement?.tagName;
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
 
-    if (e.key === 'Escape' && isImmersive) {
+    if (e.key === 'Escape' && !searchEls.bar.classList.contains('is-hidden')) {
+      closeReaderSearchBar({ clearMarks: true });
+    } else if (e.key === 'Escape' && isImmersive) {
       setImmersiveMode(false);
     } else if (e.key === 'ArrowRight' || e.key === 'PageDown') {
       e.preventDefault();
@@ -1416,7 +1723,7 @@ export function createReaderView(container, callbacks) {
       if (displayMode === 'original' && reader.zoomFactor > 1.01) return;
       if (
         e.target?.closest?.(
-          '#selection-context-menu, #page-hl-drawer, #translation-popover, #page-translate-panel, #btn-exit-immersive'
+          '#selection-context-menu, #page-hl-drawer, #translation-popover, #page-translate-panel, #btn-exit-immersive, #reader-search-bar'
         )
       ) {
         return;
@@ -1597,6 +1904,7 @@ export function createReaderView(container, callbacks) {
       els.errorOverlay.classList.add('is-hidden');
       els.pageHlDrawer.classList.add('is-hidden');
       hidePageTranslatePanel();
+      closeReaderSearchBar({ clearMarks: true });
       showLoading('Abrindo documento...', 'Renderizando página inicial com PDF.js', 92);
 
       try {

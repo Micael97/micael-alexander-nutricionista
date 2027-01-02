@@ -13,6 +13,7 @@
  */
 
 import { HIGHLIGHT_COLORS } from '../services/firebaseService.js';
+import { buildHierarchicalFolderOptions } from './highlightModal.js';
 
 function escapeHtml(str = '') {
   return String(str)
@@ -38,8 +39,54 @@ function sanitizeRichHtml(rawHtml = '') {
         el.removeAttribute(attr.name);
       }
     }
+    if (el.tagName === 'IMG') {
+      const src = (el.getAttribute('src') || '').trim();
+      if (!/^data:image\/(jpeg|jpg|png|webp|gif);base64,/i.test(src)) {
+        el.remove();
+      }
+    }
   });
   return tpl.innerHTML;
+}
+
+function compressImageFileToDataUrl(file, maxWidth = 1280, quality = 0.82) {
+  return new Promise((resolve, reject) => {
+    if (!file || !String(file.type || '').startsWith('image/')) {
+      reject(new Error('Selecione um arquivo de imagem válido (JPG, PNG ou WebP).'));
+      return;
+    }
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Não foi possível ler a imagem selecionada.'));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error('Formato de imagem não suportado pelo navegador.'));
+      img.onload = () => {
+        try {
+          const origW = img.naturalWidth || img.width || 1;
+          const origH = img.naturalHeight || img.height || 1;
+          const scale = origW > maxWidth ? maxWidth / origW : 1;
+          const targetW = Math.max(1, Math.round(origW * scale));
+          const targetH = Math.max(1, Math.round(origH * scale));
+
+          const off = document.createElement('canvas');
+          off.width = targetW;
+          off.height = targetH;
+          const octx = off.getContext('2d', { alpha: false });
+          octx.fillStyle = '#ffffff';
+          octx.fillRect(0, 0, targetW, targetH);
+          octx.drawImage(img, 0, 0, targetW, targetH);
+          const dataUrl = off.toDataURL('image/jpeg', quality);
+          off.width = 0;
+          off.height = 0;
+          resolve(dataUrl);
+        } catch (err) {
+          reject(err);
+        }
+      };
+      img.src = String(reader.result || '');
+    };
+    reader.readAsDataURL(file);
+  });
 }
 
 function plainTextToHtml(text = '') {
@@ -70,29 +117,7 @@ const TEXT_BG_COLORS = [
 ];
 
 /**
- * Abre o Studio de Notas estilo Samsung Notes + S-Pen.
- * @param {HTMLElement} modalRoot
- * @param {{
- *   mode: 'create' | 'edit',
- *   note?: any,
- *   richData?: { htmlContent?: string, inkStrokes?: any[], paperStyle?: string } | null,
- *   defaultNotebookId?: string,
- *   notebooks?: Array<{ id: string, name: string, color?: string }>,
- *   onSave: (payload: {
- *     title: string,
- *     plainText: string,
- *     htmlContent: string,
- *     color: string,
- *     notebookId: string,
- *     inkStrokes: any[],
- *     inkDataUrl: string,
- *     paperStyle: string,
- *     canvasWidth: number,
- *     canvasHeight: number,
- *   }) => Promise<void>,
- *   onDelete?: (noteId: string) => Promise<void>,
- *   onCreateNotebook?: (payload: { name: string, description: string, color: string }) => Promise<any>,
- * }} options
+ * Abre o Studio de Notas estilo Samsung Notes + Fotos + S-Pen.
  */
 export function openNoteStudioModal(
   modalRoot,
@@ -109,9 +134,12 @@ export function openNoteStudioModal(
 ) {
   const isEdit = mode === 'edit' && Boolean(note);
   const notebookList = Array.isArray(notebooks) ? [...notebooks] : [];
+  const validNoteColors = new Set(HIGHLIGHT_COLORS.map((c) => c.id));
 
   let selectedNotebookId = (isEdit ? note.notebookId : defaultNotebookId) || '';
-  let selectedColor = (isEdit ? note.color : '') || (notebookList.find((n) => n.id === selectedNotebookId)?.color || 'green');
+  const folderColor = notebookList.find((n) => n.id === selectedNotebookId)?.color;
+  let selectedColor =
+    (isEdit ? note.color : '') || (folderColor && validNoteColors.has(folderColor) ? folderColor : 'green');
   let paperStyle = richData?.paperStyle || 'ruled'; // 'plain' | 'ruled' | 'grid'
   let activeTool = 'text'; // 'text' | 'pen' | 'highlighter' | 'eraser'
   let penColor = '#1c2320';
@@ -134,13 +162,9 @@ export function openNoteStudioModal(
     : plainTextToHtml(isEdit ? note.note || '' : '');
 
   const buildNotebookOptions = () =>
-    [
-      `<option value="" ${!selectedNotebookId ? 'selected' : ''}>Sem aba (solta)</option>`,
-      ...notebookList.map(
-        (nb) =>
-          `<option value="${escapeHtml(nb.id)}" ${selectedNotebookId === nb.id ? 'selected' : ''}>📁 ${escapeHtml(nb.name)}</option>`
-      ),
-    ].join('');
+    buildHierarchicalFolderOptions(notebookList, selectedNotebookId, {
+      emptyLabel: 'Sem pasta (solta)',
+    });
 
   modalRoot.innerHTML = `
     <div class="note-studio-backdrop" id="note-studio-backdrop" role="dialog" aria-modal="true" aria-label="Editor de Notas estilo Samsung Notes">
@@ -152,12 +176,12 @@ export function openNoteStudioModal(
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 12H5"/><path d="M12 19l-7-7 7-7"/></svg>
               <span>Voltar</span>
             </button>
-            <select id="studio-notebook-select" class="note-studio__nb-select" aria-label="Pasta ou aba da nota">
+            <select id="studio-notebook-select" class="note-studio__nb-select" aria-label="Pasta da nota">
               ${buildNotebookOptions()}
             </select>
             ${
               onCreateNotebook
-                ? `<button type="button" class="btn btn--ghost btn--sm" id="btn-studio-quick-nb" title="Criar nova aba/pasta">+ Aba</button>`
+                ? `<button type="button" class="btn btn--ghost btn--sm" id="btn-studio-quick-nb" title="Criar nova pasta">+ Pasta</button>`
                 : ''
             }
           </div>
@@ -194,7 +218,7 @@ export function openNoteStudioModal(
           </div>
         </header>
 
-        <!-- Barra de Ferramentas estilo Samsung Notes (Modo Texto + Caneta S-Pen) -->
+        <!-- Barra de Ferramentas estilo Samsung Notes (Modo Texto + Fotos + Caneta S-Pen) -->
         <div class="note-studio__toolbar" id="note-studio-toolbar">
           <div class="studio-mode-group" role="group" aria-label="Modo de entrada">
             <button type="button" class="studio-tool-btn is-active" data-studio-tool="text" title="Modo Teclado e Formatação">
@@ -209,6 +233,10 @@ export function openNoteStudioModal(
             <button type="button" class="studio-tool-btn" data-studio-tool="eraser" title="Borracha de tinta">
               <span>🧹</span><span>Borracha</span>
             </button>
+            <label class="studio-tool-btn studio-tool-btn--photo" for="input-studio-photo" title="Adicionar foto da galeria ou câmera na nota">
+              <span>📷</span><span>Foto</span>
+              <input type="file" id="input-studio-photo" accept="image/*" multiple class="sr-only" />
+            </label>
           </div>
 
           <span class="studio-toolbar-sep" aria-hidden="true"></span>
@@ -299,8 +327,8 @@ export function openNoteStudioModal(
 
         <!-- Criador rápido de pasta dentro do Studio -->
         <div class="studio-quick-nb-bar is-hidden" id="studio-quick-nb-bar">
-          <input type="text" id="input-studio-quick-nb" class="form-control" maxlength="100" placeholder="Nome da nova aba/pasta (ex.: Dietoterapia)..." />
-          <button type="button" class="btn btn--primary btn--sm" id="btn-studio-confirm-nb">Criar aba</button>
+          <input type="text" id="input-studio-quick-nb" class="form-control" maxlength="100" placeholder="Nome da nova pasta (ex.: Dietoterapia)..." />
+          <button type="button" class="btn btn--primary btn--sm" id="btn-studio-confirm-nb">Criar pasta</button>
           <button type="button" class="btn btn--ghost btn--sm" id="btn-studio-cancel-nb">Cancelar</button>
         </div>
 
@@ -686,6 +714,86 @@ export function openNoteStudioModal(
     redrawAllStrokes();
   });
 
+  // ---- Fotos anexadas na nota (Galeria / Câmera / Colar imagem) ----
+  const photoInput = modalRoot.querySelector('#input-studio-photo');
+
+  function insertPhotoDataUrl(dataUrl, altLabel = 'Foto anexada na nota') {
+    if (!dataUrl) return;
+    if (activeTool !== 'text') {
+      setTool('text');
+    }
+    const figHtml = `
+      <figure class="studio-photo-block" contenteditable="false">
+        <img src="${dataUrl}" alt="${escapeHtml(altLabel)}" />
+        <button type="button" class="studio-photo-del" title="Remover foto" aria-label="Remover foto">×</button>
+        <figcaption class="studio-photo-caption" contenteditable="true" data-placeholder="Adicionar legenda (opcional)..."></figcaption>
+      </figure>
+      <p><br></p>
+    `;
+    editorEl.focus();
+    try {
+      const sel = window.getSelection?.();
+      if (sel && sel.rangeCount > 0 && editorEl.contains(sel.anchorNode)) {
+        document.execCommand('insertHTML', false, figHtml);
+      } else {
+        editorEl.insertAdjacentHTML('beforeend', figHtml);
+      }
+    } catch {
+      editorEl.insertAdjacentHTML('beforeend', figHtml);
+    }
+    window.requestAnimationFrame(resizeInkCanvas);
+  }
+
+  async function handlePhotoFiles(filesList) {
+    const files = Array.from(filesList || []).filter((f) => f && String(f.type || '').startsWith('image/'));
+    if (files.length === 0) return;
+
+    errorBar.classList.add('is-hidden');
+    stylusStatus.textContent = files.length > 1 ? `Otimizando ${files.length} fotos...` : 'Otimizando foto...';
+
+    try {
+      for (const file of files.slice(0, 8)) {
+        const dataUrl = await compressImageFileToDataUrl(file, 1280, 0.82);
+        insertPhotoDataUrl(dataUrl, file.name || 'Foto da nota');
+      }
+      stylusStatus.textContent =
+        files.length > 1
+          ? `${Math.min(files.length, 8)} fotos adicionadas à nota.`
+          : 'Foto adicionada à nota (você pode escrever legenda ou anotar por cima com S-Pen).';
+    } catch (err) {
+      errorBar.textContent = err?.message || 'Não foi possível adicionar a foto.';
+      errorBar.classList.remove('is-hidden');
+    }
+  }
+
+  photoInput?.addEventListener('change', async (e) => {
+    await handlePhotoFiles(e.target.files);
+    e.target.value = '';
+  });
+
+  // Permite colar prints ou fotos direto na folha (Ctrl+V / colar do celular)
+  editorEl.addEventListener('paste', async (e) => {
+    const items = Array.from(e.clipboardData?.items || []);
+    const imageFiles = items
+      .filter((it) => it.kind === 'file' && String(it.type || '').startsWith('image/'))
+      .map((it) => it.getAsFile())
+      .filter(Boolean);
+    if (imageFiles.length > 0) {
+      e.preventDefault();
+      await handlePhotoFiles(imageFiles);
+    }
+  });
+
+  // Remover foto anexada ao clicar no botão ×
+  editorEl.addEventListener('click', (e) => {
+    const delBtn = e.target?.closest?.('.studio-photo-del');
+    if (!delBtn) return;
+    e.preventDefault();
+    e.stopPropagation();
+    delBtn.closest('.studio-photo-block')?.remove();
+    window.requestAnimationFrame(resizeInkCanvas);
+  });
+
   // ---- Estilo do Papel, Cor da Nota, Pasta, Tela Cheia e Impressão ----
   paperSelect?.addEventListener('change', (e) => {
     paperStyle = e.target.value || 'ruled';
@@ -696,7 +804,7 @@ export function openNoteStudioModal(
   nbSelect?.addEventListener('change', (e) => {
     selectedNotebookId = e.target.value;
     const picked = notebookList.find((n) => n.id === selectedNotebookId);
-    if (picked?.color && !isEdit) {
+    if (picked?.color && validNoteColors.has(picked.color) && !isEdit) {
       selectedColor = picked.color;
       syncCardColorDots();
     }
@@ -739,7 +847,12 @@ export function openNoteStudioModal(
     const cleanName = quickNbInput?.value?.trim() || '';
     if (!cleanName) return;
     try {
-      const created = await onCreateNotebook({ name: cleanName, description: '', color: selectedColor });
+      const created = await onCreateNotebook({
+        name: cleanName,
+        description: '',
+        color: selectedColor,
+        parentId: '',
+      });
       if (created?.id) {
         notebookList.push(created);
         selectedNotebookId = created.id;
@@ -749,7 +862,7 @@ export function openNoteStudioModal(
       if (quickNbInput) quickNbInput.value = '';
       quickNbBar?.classList.add('is-hidden');
     } catch (err) {
-      errorBar.textContent = err?.message || 'Erro ao criar aba.';
+      errorBar.textContent = err?.message || 'Erro ao criar pasta.';
       errorBar.classList.remove('is-hidden');
     }
   };
@@ -787,6 +900,10 @@ export function openNoteStudioModal(
           h1 { font-size: 1.6rem; border-bottom: 2px solid #1e5644; padding-bottom: 8px; }
           .sheet-wrap { position: relative; min-height: 480px; }
           .ink-overlay { position: absolute; top: 0; left: 0; width: 100%; pointer-events: none; }
+          .studio-photo-block { margin: 14px 0; }
+          .studio-photo-block img { max-width: 100%; height: auto; border-radius: 8px; display: block; }
+          .studio-photo-del { display: none !important; }
+          .studio-photo-caption { font-size: 0.85rem; color: #555; margin-top: 4px; font-style: italic; }
         </style>
       </head>
       <body>
@@ -850,17 +967,22 @@ export function openNoteStudioModal(
   async function handleSave() {
     if (saving) return;
     const cleanTitle = titleInput.value.trim();
-    const plainText = (editorEl.innerText || '').replace(/\u00A0/g, ' ').trim();
+    const plainText = (editorEl.innerText || '').replace(/\u00A0/g, ' ').replace(/×/g, '').trim();
     const hasInk = strokes.length > 0;
+    const photoCount = editorEl.querySelectorAll('img').length;
+    const hasPhotos = photoCount > 0;
 
-    if (!cleanTitle && !plainText && !hasInk) {
-      errorBar.textContent = 'Digite um título, texto ou escreva com a caneta antes de salvar.';
+    if (!cleanTitle && !plainText && !hasInk && !hasPhotos) {
+      errorBar.textContent = 'Digite um título, texto, anexe uma foto ou escreva com a caneta antes de salvar.';
       errorBar.classList.remove('is-hidden');
       titleInput.focus();
       return;
     }
 
-    const finalTitle = cleanTitle || plainText.split('\n')[0].slice(0, 90) || 'Nota escrita à mão (S-Pen)';
+    const finalTitle =
+      cleanTitle ||
+      plainText.split('\n')[0].slice(0, 90) ||
+      (hasPhotos ? `Nota com ${photoCount === 1 ? 'foto' : `${photoCount} fotos`}` : 'Nota escrita à mão (S-Pen)');
     const finalHtml = sanitizeRichHtml(editorEl.innerHTML);
     let inkDataUrl = '';
     if (hasInk) {

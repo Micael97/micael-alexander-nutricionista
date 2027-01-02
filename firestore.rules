@@ -83,7 +83,8 @@ rules_version = '2';
 //    Fields (hasOnly):
 //      - name:          string    (required, 1..100 chars)
 //      - description:   string    (optional, 0..300 chars)
-//      - color:         string    (required, enum: yellow|green|blue|pink|orange)
+//      - color:         string    (required, enum: yellow|green|blue|pink|orange|purple|red|teal|brown|slate)
+//      - parentId:      string    (optional, 0..128 chars, != notebookId, "" = root folder)
 //      - createdAt:     timestamp (required, immutable on update if present)
 //      - updatedAt:     timestamp (required)
 //
@@ -104,7 +105,9 @@ service cloud.firestore {
     // Check if the authenticated user has a verified string email claim
     function hasVerifiedEmail() {
       return isAuthenticated() &&
+        'email_verified' in request.auth.token &&
         request.auth.token.email_verified == true &&
+        'email' in request.auth.token &&
         request.auth.token.email is string &&
         request.auth.token.email.size() > 0;
     }
@@ -125,7 +128,7 @@ service cloud.firestore {
       return isAdmin() || (
         hasVerifiedEmail() &&
         exists(/databases/$(database)/documents/allowedUsers/$(authEmail())) &&
-        get(/databases/$(database)/documents/allowedUsers/$(authEmail())).data.active == true
+        get(/databases/$(database)/documents/allowedUsers/$(authEmail())).data.get('active', false) == true
       );
     }
 
@@ -133,7 +136,7 @@ service cloud.firestore {
     function isStudentOrAdmin() {
       return isAdmin() || (
         isAllowedUser() &&
-        get(/databases/$(database)/documents/allowedUsers/$(authEmail())).data.role == 'student'
+        get(/databases/$(database)/documents/allowedUsers/$(authEmail())).data.get('role', '') == 'student'
       );
     }
 
@@ -277,9 +280,30 @@ service cloud.firestore {
         color in ['yellow', 'green', 'blue', 'pink', 'orange'];
     }
 
+    function isValidFolderColor(color) {
+      return color is string &&
+        color in [
+          'yellow',
+          'green',
+          'blue',
+          'pink',
+          'orange',
+          'purple',
+          'red',
+          'teal',
+          'brown',
+          'slate'
+        ];
+    }
+
     function isValidOptionalEntryType(data) {
       return !('entryType' in data) ||
         (data.entryType is string && data.entryType in ['highlight', 'manual']);
+    }
+
+    function isValidOptionalParentId(data, notebookId) {
+      return !('parentId' in data) ||
+        (isValidString(data.parentId, 0, 128) && data.parentId != notebookId);
     }
 
     function isValidHighlight(data) {
@@ -317,11 +341,12 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
-    function isValidNotebook(data) {
+    function isValidNotebook(data, notebookId) {
       return hasOnlyAllowedFields(data, [
           'name',
           'description',
           'color',
+          'parentId',
           'createdAt',
           'updatedAt'
         ]) &&
@@ -333,7 +358,8 @@ service cloud.firestore {
         ]) &&
         isValidString(data.name, 1, 100) &&
         isValidOptionalString(data, 'description', 0, 300) &&
-        isValidHighlightColor(data.color) &&
+        isValidFolderColor(data.color) &&
+        isValidOptionalParentId(data, notebookId) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -414,15 +440,15 @@ service cloud.firestore {
         allow delete: if isOwnerStudent(uid);
       }
 
-      // 5. Custom study notebooks (`student` or Admin only; `reader` blocked)
+      // 5. Custom study notebooks & subfolders (`student` or Admin only; `reader` blocked)
       match /notebooks/{notebookId} {
         allow read: if isOwnerStudent(uid);
         allow create: if isOwnerStudent(uid) &&
           isValidString(notebookId, 1, 128) &&
-          isValidNotebook(request.resource.data);
+          isValidNotebook(request.resource.data, notebookId);
         allow update: if isOwnerStudent(uid) &&
           isValidString(notebookId, 1, 128) &&
-          isValidNotebook(request.resource.data) &&
+          isValidNotebook(request.resource.data, notebookId) &&
           (!('createdAt' in resource.data) || request.resource.data.createdAt == resource.data.createdAt);
         allow delete: if isOwnerStudent(uid);
       }

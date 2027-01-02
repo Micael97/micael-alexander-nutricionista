@@ -4,7 +4,7 @@
  * 2. openNotebookEditorModal: criar, editar ou excluir Cadernos personalizados.
  */
 
-import { HIGHLIGHT_COLORS } from '../services/firebaseService.js';
+import { HIGHLIGHT_COLORS, FOLDER_COLORS } from '../services/firebaseService.js';
 
 function escapeHtml(str = '') {
   return String(str)
@@ -17,6 +17,10 @@ function escapeHtml(str = '') {
 
 export function getHighlightColorMeta(colorId) {
   return HIGHLIGHT_COLORS.find((c) => c.id === colorId) || HIGHLIGHT_COLORS[0];
+}
+
+export function getFolderColorMeta(colorId) {
+  return FOLDER_COLORS.find((c) => c.id === colorId) || FOLDER_COLORS[0];
 }
 
 function buildSwatchesHtml(selectedColor) {
@@ -36,17 +40,61 @@ function buildSwatchesHtml(selectedColor) {
   ).join('');
 }
 
+function buildFolderColorSwatchesHtml(selectedColor, attrName = 'data-color-choice') {
+  return FOLDER_COLORS.map(
+    (c) => `
+      <button
+        type="button"
+        class="color-swatch-btn color-swatch-btn--${c.id} ${c.id === selectedColor ? 'is-selected' : ''}"
+        ${attrName}="${c.id}"
+        aria-pressed="${c.id === selectedColor ? 'true' : 'false'}"
+        title="Cor fixa: ${escapeHtml(c.label)}"
+      >
+        <span class="color-dot color-dot--${c.id}" aria-hidden="true"></span>
+        <span>${escapeHtml(c.label)}</span>
+      </button>
+    `
+  ).join('');
+}
+
+export function buildHierarchicalFolderOptions(
+  notebooks = [],
+  selectedId = '',
+  { emptyLabel = 'Sem pasta (Geral)' } = {}
+) {
+  const list = Array.isArray(notebooks) ? notebooks : [];
+  const byId = new Map(list.map((n) => [n.id, n]));
+  const roots = list
+    .filter((n) => !n.parentId || !byId.has(n.parentId))
+    .sort((a, b) => (a.name || '').localeCompare(b.name || '', 'pt-BR'));
+
+  const childrenMap = new Map();
+  for (const nb of list) {
+    if (nb.parentId && byId.has(nb.parentId)) {
+      if (!childrenMap.has(nb.parentId)) childrenMap.set(nb.parentId, []);
+      childrenMap.get(nb.parentId).push(nb);
+    }
+  }
+
+  const options = [`<option value="" ${!selectedId ? 'selected' : ''}>${escapeHtml(emptyLabel)}</option>`];
+  for (const root of roots) {
+    options.push(
+      `<option value="${escapeHtml(root.id)}" ${selectedId === root.id ? 'selected' : ''}>📁 ${escapeHtml(root.name)}</option>`
+    );
+    const children = (childrenMap.get(root.id) || []).sort((a, b) =>
+      (a.name || '').localeCompare(b.name || '', 'pt-BR')
+    );
+    for (const child of children) {
+      options.push(
+        `<option value="${escapeHtml(child.id)}" ${selectedId === child.id ? 'selected' : ''}>   ↳ ${escapeHtml(child.name)}</option>`
+      );
+    }
+  }
+  return options.join('');
+}
+
 /**
- * Abre o modal de Grifar + Vincular Nota OU Adicionar Nota Manual ao Caderno.
- * @param {HTMLElement} modalRoot
- * @param {{
- *   mode: 'create' | 'edit' | 'manual',
- *   highlight?: any,
- *   draft?: { fileId?: string, fileName?: string, pageNumber?: number, selectedText?: string, contextBefore?: string, contextAfter?: string, color?: string, notebookId?: string },
- *   notebooks?: Array<{ id: string, name: string, color?: string }>,
- *   onSave: (payload: { color: string, note: string, notebookId: string, selectedText?: string }) => Promise<void>,
- *   onDelete?: (highlightId: string) => Promise<void>,
- * }} options
+ * Abre o modal de Grifar + Vincular Nota OU Adicionar Nota Manual à Pasta.
  */
 export function openHighlightModal(
   modalRoot,
@@ -58,6 +106,7 @@ export function openHighlightModal(
     (isEdit && (highlight.entryType === 'manual' || highlight.fileId === '__manual__'));
 
   const notebookList = Array.isArray(notebooks) ? [...notebooks] : [];
+  const validHighlightColorIds = new Set(HIGHLIGHT_COLORS.map((c) => c.id));
   let selectedColor = (isEdit ? highlight.color : draft?.color) || (isManual ? 'green' : 'yellow');
   let selectedNotebookId = (isEdit ? highlight.notebookId : draft?.notebookId) || '';
   let newNbColor = selectedColor || 'green';
@@ -70,18 +119,14 @@ export function openHighlightModal(
   let saving = false;
 
   const buildNotebookOptions = () =>
-    [
-      `<option value="" ${!selectedNotebookId ? 'selected' : ''}>Sem caderno (Geral)</option>`,
-      ...notebookList.map(
-        (nb) =>
-          `<option value="${escapeHtml(nb.id)}" ${selectedNotebookId === nb.id ? 'selected' : ''}>${escapeHtml(nb.name)}</option>`
-      ),
-    ].join('');
+    buildHierarchicalFolderOptions(notebookList, selectedNotebookId, {
+      emptyLabel: 'Sem pasta (Geral)',
+    });
 
   const modalTitle = isManual
     ? isEdit
-      ? 'Editar nota do caderno'
-      : 'Adicionar nota ao caderno'
+      ? 'Editar nota'
+      : 'Adicionar nota'
     : isEdit
       ? 'Editar grifo e nota'
       : 'Grifar e vincular nota';
@@ -129,10 +174,10 @@ export function openHighlightModal(
 
           <div class="form-group">
             <div class="form-label-row">
-              <label for="select-hl-notebook">Caderno / Aba</label>
+              <label for="select-hl-notebook">Pasta</label>
               ${
                 onCreateNotebook
-                  ? `<button type="button" class="btn-inline-link" id="btn-toggle-inline-nb">+ Criar caderno</button>`
+                  ? `<button type="button" class="btn-inline-link" id="btn-toggle-inline-nb">+ Criar pasta</button>`
                   : ''
               }
             </div>
@@ -146,7 +191,7 @@ export function openHighlightModal(
                 ? `
               <div class="inline-nb-creator is-hidden" id="inline-nb-creator">
                 <div class="inline-nb-creator__head">
-                  <strong>Novo caderno + cor vinculada</strong>
+                  <strong>Nova pasta + cor fixa</strong>
                   <button type="button" class="btn-inline-link" id="btn-cancel-inline-nb">Fechar</button>
                 </div>
                 <input
@@ -156,25 +201,13 @@ export function openHighlightModal(
                   maxlength="100"
                   placeholder="Ex.: Patologia, Bioquímica, Nutrição Clínica..."
                 />
-                <div class="color-swatch-row color-swatch-row--compact" role="group" aria-label="Cor do novo caderno">
-                  ${HIGHLIGHT_COLORS.map(
-                    (c) => `
-                      <button
-                        type="button"
-                        class="color-swatch-btn color-swatch-btn--${c.id} ${c.id === newNbColor ? 'is-selected' : ''}"
-                        data-inline-nb-color="${c.id}"
-                        aria-pressed="${c.id === newNbColor ? 'true' : 'false'}"
-                      >
-                        <span class="color-dot color-dot--${c.id}" aria-hidden="true"></span>
-                        <span>${escapeHtml(c.label)}</span>
-                      </button>
-                    `
-                  ).join('')}
+                <div class="color-swatch-row color-swatch-row--compact" role="group" aria-label="Cor fixa da nova pasta">
+                  ${buildFolderColorSwatchesHtml(newNbColor, 'data-inline-nb-color')}
                 </div>
                 <div class="inline-nb-creator__footer">
                   <label class="notebook-toggle" style="font-size: 0.78rem;">
                     <input type="checkbox" id="chk-inline-nb-sync-color" checked />
-                    <span>Aplicar esta cor ao grifo</span>
+                    <span>Aplicar cor ao grifo (quando compatível)</span>
                   </label>
                   <button type="button" class="btn btn--primary btn--sm" id="btn-confirm-inline-nb">
                     Criar e vincular
@@ -253,7 +286,7 @@ export function openHighlightModal(
   const deleteBtn = modalRoot.querySelector('#btn-delete-hl');
 
   const applySelectedHighlightColor = (nextColor) => {
-    if (!nextColor) return;
+    if (!nextColor || !validHighlightColorIds.has(nextColor)) return;
     selectedColor = nextColor;
     modalRoot.querySelectorAll('[data-color-choice]').forEach((b) => {
       const active = b.getAttribute('data-color-choice') === nextColor;
@@ -277,12 +310,12 @@ export function openHighlightModal(
   notebookSelect?.addEventListener('change', (e) => {
     selectedNotebookId = e.target.value;
     const picked = notebookList.find((n) => n.id === selectedNotebookId);
-    if (picked?.color && !isEdit) {
+    if (picked?.color && validHighlightColorIds.has(picked.color) && !isEdit) {
       applySelectedHighlightColor(picked.color);
     }
   });
 
-  // Criador inline de caderno + cor dentro do modal de Grifar e Vincular Nota
+  // Criador inline de pasta + cor fixa dentro do modal de Grifar e Vincular Nota
   btnToggleInlineNb?.addEventListener('click', () => {
     if (!inlineNbBox) return;
     const opening = inlineNbBox.classList.contains('is-hidden');
@@ -317,7 +350,7 @@ export function openHighlightModal(
     if (creatingNb || !onCreateNotebook) return;
     const cleanName = inputInlineNbName?.value?.trim() || '';
     if (!cleanName) {
-      errorBox.textContent = 'Digite o nome do novo caderno antes de vincular.';
+      errorBox.textContent = 'Digite o nome da nova pasta antes de vincular.';
       errorBox.classList.remove('is-hidden');
       inputInlineNbName?.focus();
       return;
@@ -335,6 +368,7 @@ export function openHighlightModal(
         name: cleanName,
         description: '',
         color: newNbColor,
+        parentId: '',
       });
 
       if (created?.id) {
@@ -344,11 +378,11 @@ export function openHighlightModal(
           notebookSelect.innerHTML = buildNotebookOptions();
           notebookSelect.value = created.id;
         }
-        if (chkInlineSyncColor?.checked) {
+        if (chkInlineSyncColor?.checked && validHighlightColorIds.has(created.color || newNbColor)) {
           applySelectedHighlightColor(created.color || newNbColor);
         }
         if (nbLinkedHint) {
-          nbLinkedHint.textContent = `Caderno "${created.name}" criado e vinculado (${getHighlightColorMeta(created.color || newNbColor).label}).`;
+          nbLinkedHint.textContent = `Pasta "${created.name}" criada e vinculada (${getFolderColorMeta(created.color || newNbColor).label}).`;
           nbLinkedHint.classList.remove('is-hidden');
         }
       }
@@ -356,7 +390,7 @@ export function openHighlightModal(
       if (inputInlineNbName) inputInlineNbName.value = '';
       inlineNbBox?.classList.add('is-hidden');
     } catch (err) {
-      errorBox.textContent = err?.message || 'Não foi possível criar o caderno.';
+      errorBox.textContent = err?.message || 'Não foi possível criar a pasta.';
       errorBox.classList.remove('is-hidden');
     } finally {
       creatingNb = false;
@@ -443,19 +477,53 @@ export function openHighlightModal(
 }
 
 /**
- * Modal para Criar, Renomear ou Excluir um Caderno personalizado.
+ * Modal para Criar, Renomear, Personalizar Cor Fixa, Definir Pasta Mãe (Subpasta) ou Excluir uma Pasta.
  */
-export function openNotebookEditorModal(modalRoot, { mode = 'create', notebook = null, onSave, onDelete }) {
+export function openNotebookEditorModal(
+  modalRoot,
+  { mode = 'create', notebook = null, notebooks = [], defaultParentId = '', onSave, onDelete }
+) {
   const isEdit = mode === 'edit' && Boolean(notebook);
-  let selectedColor = (isEdit ? notebook.color : 'green') || 'green';
+  const allNotebooks = Array.isArray(notebooks) ? notebooks : [];
+  const hasChildren = isEdit && allNotebooks.some((n) => n.parentId === notebook.id);
+
+  // Pastas elegíveis como Pasta mãe (apenas pastas raiz, excluindo a própria pasta em edição)
+  const eligibleParents = allNotebooks
+    .filter((n) => !n.parentId && (!isEdit || n.id !== notebook.id))
+    .sort((a, b) => (a.name || '').localeCompare(b.name || '', 'pt-BR'));
+
+  let selectedParentId = isEdit ? notebook.parentId || '' : defaultParentId || '';
+  if (selectedParentId && !eligibleParents.some((p) => p.id === selectedParentId)) {
+    selectedParentId = '';
+  }
+
+  const parentMatch = eligibleParents.find((p) => p.id === selectedParentId);
+  let selectedColor = (isEdit ? notebook.color : parentMatch?.color || 'green') || 'green';
   let confirmingDelete = false;
   let saving = false;
+
+  const isSubfolder = Boolean(selectedParentId);
+  const modalHeading = isEdit
+    ? isSubfolder
+      ? 'Editar subpasta'
+      : 'Editar pasta'
+    : isSubfolder
+      ? 'Criar nova subpasta'
+      : 'Criar nova pasta';
+
+  const parentOptionsHtml = [
+    `<option value="" ${!selectedParentId ? 'selected' : ''}>Nenhuma (Pasta mãe principal)</option>`,
+    ...eligibleParents.map(
+      (p) =>
+        `<option value="${escapeHtml(p.id)}" ${selectedParentId === p.id ? 'selected' : ''}>📁 ${escapeHtml(p.name)}</option>`
+    ),
+  ].join('');
 
   modalRoot.innerHTML = `
     <div class="modal-backdrop" id="nb-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="nb-modal-title">
       <div class="modal-card modal-card--compact">
         <div class="modal-header">
-          <h2 id="nb-modal-title">${isEdit ? 'Editar caderno' : 'Criar novo caderno'}</h2>
+          <h2 id="nb-modal-title">${modalHeading}</h2>
           <button type="button" class="icon-btn" id="btn-close-nb-modal" aria-label="Fechar">
             <svg viewBox="0 0 24 24" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
           </button>
@@ -463,7 +531,7 @@ export function openNotebookEditorModal(modalRoot, { mode = 'create', notebook =
 
         <form id="form-notebook-editor" class="modal-body">
           <div class="form-group">
-            <label for="input-nb-name">Nome do caderno</label>
+            <label for="input-nb-name">Nome da pasta</label>
             <input
               type="text"
               id="input-nb-name"
@@ -473,6 +541,20 @@ export function openNotebookEditorModal(modalRoot, { mode = 'create', notebook =
               placeholder="Ex.: Nutrição Clínica, Bioquímica, Suplementação..."
               value="${escapeHtml(isEdit ? notebook.name || '' : '')}"
             />
+          </div>
+
+          <div class="form-group">
+            <label for="select-nb-parent">Pasta mãe (para criar subpasta)</label>
+            <select id="select-nb-parent" class="form-control" ${hasChildren ? 'disabled' : ''}>
+              ${parentOptionsHtml}
+            </select>
+            <p class="form-hint">
+              ${
+                hasChildren
+                  ? 'Esta pasta mãe já possui subpastas vinculadas e permanece no nível principal.'
+                  : 'Deixe em "Nenhuma" para criar uma pasta mãe ou escolha uma pasta existente para criar uma subpasta dentro dela.'
+              }
+            </p>
           </div>
 
           <div class="form-group">
@@ -488,10 +570,11 @@ export function openNotebookEditorModal(modalRoot, { mode = 'create', notebook =
           </div>
 
           <div class="form-group">
-            <label>Cor do caderno</label>
-            <div class="color-swatch-row" role="group" aria-label="Escolher cor do caderno">
-              ${buildSwatchesHtml(selectedColor)}
+            <label>Cor fixa da pasta</label>
+            <div class="color-swatch-row color-swatch-row--folders" role="group" aria-label="Escolher cor fixa da pasta">
+              ${buildFolderColorSwatchesHtml(selectedColor, 'data-color-choice')}
             </div>
+            <p class="form-hint">Personalize a pasta mãe ou subpasta com uma das 10 cores fixas para reconhecimento rápido.</p>
           </div>
 
           <div id="nb-modal-error" class="alert-box alert-box--danger is-hidden" role="alert"></div>
@@ -501,14 +584,14 @@ export function openNotebookEditorModal(modalRoot, { mode = 'create', notebook =
           <div>
             ${
               isEdit
-                ? `<button type="button" class="btn btn--danger-ghost btn--sm" id="btn-delete-nb">Excluir caderno</button>`
+                ? `<button type="button" class="btn btn--danger-ghost btn--sm" id="btn-delete-nb">Excluir pasta</button>`
                 : ''
             }
           </div>
           <div style="display: flex; gap: 8px; align-items: center;">
             <button type="button" class="btn btn--secondary" id="btn-cancel-nb">Cancelar</button>
             <button type="submit" form="form-notebook-editor" class="btn btn--primary" id="btn-save-nb">
-              ${isEdit ? 'Salvar caderno' : 'Criar caderno'}
+              ${isEdit ? 'Salvar pasta' : isSubfolder ? 'Criar subpasta' : 'Criar pasta'}
             </button>
           </div>
         </div>
@@ -526,7 +609,9 @@ export function openNotebookEditorModal(modalRoot, { mode = 'create', notebook =
   };
   window.addEventListener('keydown', onEsc);
 
+  const titleEl = modalRoot.querySelector('#nb-modal-title');
   const nameInput = modalRoot.querySelector('#input-nb-name');
+  const parentSelect = modalRoot.querySelector('#select-nb-parent');
   const descInput = modalRoot.querySelector('#input-nb-desc');
   const errorBox = modalRoot.querySelector('#nb-modal-error');
   const saveBtn = modalRoot.querySelector('#btn-save-nb');
@@ -538,9 +623,18 @@ export function openNotebookEditorModal(modalRoot, { mode = 'create', notebook =
     if (e.target.id === 'nb-modal-backdrop' && !saving) close();
   });
 
+  parentSelect?.addEventListener('change', (e) => {
+    selectedParentId = e.target.value || '';
+    const sub = Boolean(selectedParentId);
+    if (!isEdit && titleEl && saveBtn) {
+      titleEl.textContent = sub ? 'Criar nova subpasta' : 'Criar nova pasta';
+      saveBtn.textContent = sub ? 'Criar subpasta' : 'Criar pasta';
+    }
+  });
+
   modalRoot.querySelectorAll('[data-color-choice]').forEach((btn) => {
     btn.addEventListener('click', () => {
-      selectedColor = btn.getAttribute('data-color-choice');
+      selectedColor = btn.getAttribute('data-color-choice') || 'green';
       modalRoot.querySelectorAll('[data-color-choice]').forEach((b) => {
         const active = b.getAttribute('data-color-choice') === selectedColor;
         b.classList.toggle('is-selected', active);
@@ -568,7 +662,7 @@ export function openNotebookEditorModal(modalRoot, { mode = 'create', notebook =
         saving = false;
         deleteBtn.disabled = false;
         saveBtn.disabled = false;
-        errorBox.textContent = err?.message || 'Erro ao excluir caderno.';
+        errorBox.textContent = err?.message || 'Erro ao excluir pasta.';
         errorBox.classList.remove('is-hidden');
       }
     });
@@ -580,7 +674,7 @@ export function openNotebookEditorModal(modalRoot, { mode = 'create', notebook =
 
     const cleanName = nameInput.value.trim();
     if (!cleanName) {
-      errorBox.textContent = 'Digite um nome para o caderno.';
+      errorBox.textContent = 'Digite um nome para a pasta.';
       errorBox.classList.remove('is-hidden');
       return;
     }
@@ -595,13 +689,14 @@ export function openNotebookEditorModal(modalRoot, { mode = 'create', notebook =
         name: cleanName,
         description: descInput.value.trim(),
         color: selectedColor,
+        parentId: hasChildren ? '' : selectedParentId,
       });
       close();
     } catch (err) {
       saving = false;
       saveBtn.disabled = false;
-      saveBtn.textContent = isEdit ? 'Salvar caderno' : 'Criar caderno';
-      errorBox.textContent = err?.message || 'Erro ao salvar caderno.';
+      saveBtn.textContent = isEdit ? 'Salvar pasta' : selectedParentId ? 'Criar subpasta' : 'Criar pasta';
+      errorBox.textContent = err?.message || 'Erro ao salvar pasta.';
       errorBox.classList.remove('is-hidden');
     }
   });

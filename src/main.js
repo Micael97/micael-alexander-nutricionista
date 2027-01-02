@@ -99,11 +99,14 @@ const LEGACY_PROGRESS_KEY = 'man_local_progress_v1';
 const LEGACY_HIGHLIGHTS_KEY = 'man_local_highlights_v1';
 const LEGACY_NOTEBOOKS_KEY = 'man_local_notebooks_v1';
 const LEGACY_TRASH_KEY = 'man_local_trash_v1';
+const THEME_STORAGE_KEY = 'man_theme_v1';
+const OFFLINE_SESSION_KEY = 'man_offline_session_v1';
 
 const initialConfig = loadAppConfig();
 
 const state = {
   activeTab: 'library',
+  isOffline: typeof navigator !== 'undefined' ? !navigator.onLine : false,
   config: initialConfig,
   firebaseReady: false,
   user: null,
@@ -149,6 +152,8 @@ const headerAuthSlot = document.getElementById('header-auth-slot');
 const reconnectBanner = document.getElementById('drive-reconnect-banner');
 const reconnectDetail = document.getElementById('drive-reconnect-detail');
 const btnReconnectGlobal = document.getElementById('btn-reconnect-drive-global');
+const btnToggleTheme = document.getElementById('btn-toggle-theme');
+const offlineStatusPill = document.getElementById('offline-status-pill');
 const btnOpenSetup = document.getElementById('btn-open-setup');
 const btnOpenAdminUsers = document.getElementById('btn-open-admin-users');
 const accessGateEl = document.getElementById('access-gate-overlay');
@@ -601,12 +606,53 @@ function clearUserSessionData() {
   state.pendingOpenAfterReconnect = null;
 }
 
+function loadCachedOfflineSession() {
+  try {
+    const raw = window.localStorage.getItem(OFFLINE_SESSION_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed?.uid || !parsed?.email) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function saveCachedOfflineSession(user, access) {
+  if (!user?.uid || !user?.email || !access?.allowed) return;
+  try {
+    window.localStorage.setItem(
+      OFFLINE_SESSION_KEY,
+      JSON.stringify({
+        uid: user.uid,
+        email: String(user.email || '').toLowerCase(),
+        displayName: user.displayName || '',
+        photoURL: user.photoURL || '',
+        role: access.role || 'student',
+        isAdmin: Boolean(access.isAdmin),
+        savedAt: Date.now(),
+      })
+    );
+  } catch {
+    // ignora
+  }
+}
+
+function clearCachedOfflineSession() {
+  try {
+    window.localStorage.removeItem(OFFLINE_SESSION_KEY);
+  } catch {
+    // ignora
+  }
+}
+
 async function handleSignOut() {
   try {
     if (activeIndexAbortController) {
       activeIndexAbortController.abort();
       activeIndexAbortController = null;
     }
+    clearCachedOfflineSession();
     clearUserSessionData();
     await signOutUser();
     state.user = null;
@@ -741,6 +787,14 @@ async function refreshProxyLibrary({ forceRefresh = false, silent = false } = {}
   }
 
   try {
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      if (!silent) {
+        showToast('Modo offline: exibindo os livros já salvos no dispositivo.', 'info');
+      }
+      state.filesError = '';
+      return;
+    }
+
     const res = await fetchProxyCatalog({ refresh: forceRefresh });
     const proxyFiles = res.files || [];
 
@@ -767,9 +821,14 @@ async function refreshProxyLibrary({ forceRefresh = false, silent = false } = {}
   } catch (err) {
     console.warn('[main] Aviso ao carregar catálogo pelo servidor proxy:', err?.message || err);
     if (state.files.length === 0) {
-      state.filesError = err?.message || 'Não foi possível carregar os livros do servidor.';
+      state.filesError = !navigator.onLine
+        ? 'Você está sem internet. Abra um PDF local ou conecte-se uma vez para sincronizar a biblioteca.'
+        : err?.message || 'Não foi possível carregar os livros do servidor.';
     } else if (!silent) {
-      showToast(err?.message || 'Erro ao atualizar lista de livros.', 'error');
+      showToast(
+        !navigator.onLine ? 'Sem internet: usando biblioteca salva no dispositivo.' : err?.message || 'Erro ao atualizar lista de livros.',
+        !navigator.onLine ? 'info' : 'error'
+      );
     }
   } finally {
     state.loadingFiles = false;
@@ -827,6 +886,14 @@ async function openDrivePdf(file, explicitPage = null) {
     readerView.showLoading(`Abrindo "${file.name}"`, 'Carregando do cache local do dispositivo...', 75);
     state.pendingOpenAfterReconnect = null;
     await readerView.loadBytes(file, cachedBytes, targetPage, getHighlightsForFile(file.id));
+    return;
+  }
+
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    readerView.showError(
+      'Livro ainda não disponível sem internet',
+      'Você está offline e este PDF ainda não foi baixado neste dispositivo. Abra livros marcados como "Em cache" ou carregue um PDF local.'
+    );
     return;
   }
 
@@ -1317,30 +1384,36 @@ function handleEmptyTrash() {
   showToast('Lixeira esvaziada.', 'info');
 }
 
-async function persistCreateNotebook({ name, description = '', color = 'green' }, { selectInNotebookView = true } = {}) {
+async function persistCreateNotebook(
+  { name, description = '', color = 'green', parentId = '' },
+  { selectInNotebookView = true } = {}
+) {
   if (!canCurrentUserAnnotate()) {
     throw new Error('Seu perfil é Somente Leitor.');
   }
   const id = generateNotebookId();
+  const cleanParentId = String(parentId || '').trim();
   const nowSec = Math.floor(Date.now() / 1000);
   const createdNb = {
     id,
     name,
     description: description || '',
     color: color || 'green',
+    ...(cleanParentId ? { parentId: cleanParentId } : {}),
     createdAt: { seconds: nowSec },
     updatedAt: { seconds: nowSec },
   };
+  const labelKind = cleanParentId ? 'Subpasta' : 'Pasta';
 
   if (state.user) {
     try {
-      await createNotebook(state.user.uid, { id, name, description, color });
+      await createNotebook(state.user.uid, { id, name, description, color, parentId: cleanParentId });
       if (!state.cloudNotebooks.some((n) => n.id === id)) {
         state.cloudNotebooks = [createdNb, ...state.cloudNotebooks];
       }
       if (selectInNotebookView) notebookView.selectNotebook(id);
       renderAllViews();
-      showToast(`Pasta/caderno "${name}" criado no Firestore.`, 'success');
+      showToast(`${labelKind} "${name}" criada${state.isOffline ? ' (offline — será sincronizada)' : ' no Firestore'}.`, 'success');
       return createdNb;
     } catch (err) {
       if (!isPermissionDeniedError(err)) throw err;
@@ -1352,17 +1425,24 @@ async function persistCreateNotebook({ name, description = '', color = 'green' }
   saveLocalNotebooks(state.localNotebooks);
   if (selectInNotebookView) notebookView.selectNotebook(id);
   renderAllViews();
-  showToast(`Pasta/caderno "${name}" criado.`, 'success');
+  showToast(`${labelKind} "${name}" criada.`, 'success');
   return createdNb;
 }
 
-async function persistUpdateNotebook(notebook, { name, description, color }) {
+async function persistUpdateNotebook(notebook, { name, description, color, parentId }) {
   if (!canCurrentUserAnnotate()) return;
+  const cleanParentId = parentId !== undefined ? String(parentId || '').trim() : (notebook.parentId || '');
   const isCloud = state.cloudNotebooks.some((n) => n.id === notebook.id);
   if (state.user && isCloud) {
     try {
-      await updateNotebook(state.user.uid, notebook.id, { name, description, color });
-      showToast(`Pasta/caderno "${name}" atualizado.`, 'success');
+      await updateNotebook(state.user.uid, notebook.id, { name, description, color, parentId: cleanParentId });
+      state.cloudNotebooks = state.cloudNotebooks.map((n) =>
+        n.id === notebook.id
+          ? { ...n, name, description, color, parentId: cleanParentId }
+          : n
+      );
+      renderAllViews();
+      showToast(`Pasta "${name}" atualizada.`, 'success');
       return;
     } catch (err) {
       if (!isPermissionDeniedError(err)) throw err;
@@ -1372,20 +1452,37 @@ async function persistUpdateNotebook(notebook, { name, description, color }) {
 
   const nowSec = Math.floor(Date.now() / 1000);
   state.localNotebooks = state.localNotebooks.map((n) =>
-    n.id === notebook.id ? { ...n, name, description, color, updatedAt: { seconds: nowSec } } : n
+    n.id === notebook.id
+      ? { ...n, name, description, color, parentId: cleanParentId, updatedAt: { seconds: nowSec } }
+      : n
   );
   saveLocalNotebooks(state.localNotebooks);
   renderAllViews();
-  showToast(`Pasta/caderno "${name}" atualizado.`, 'success');
+  showToast(`Pasta "${name}" atualizada.`, 'success');
 }
 
 async function persistDeleteNotebook(notebookId) {
   if (!canCurrentUserAnnotate()) return;
-  const isCloud = state.cloudNotebooks.some((n) => n.id === notebookId);
-  if (state.user && isCloud) {
-    await deleteNotebook(state.user.uid, notebookId);
+
+  // Se a pasta excluída tiver subpastas, promove-as para pastas raiz para não perder nenhuma organização
+  const childFolders = getAllNotebooks().filter((n) => n.parentId === notebookId);
+  for (const child of childFolders) {
+    const isChildCloud = state.cloudNotebooks.some((n) => n.id === child.id);
+    if (state.user && isChildCloud) {
+      updateNotebook(state.user.uid, child.id, { parentId: '' }).catch(() => {});
+    }
   }
-  state.localNotebooks = state.localNotebooks.filter((n) => n.id !== notebookId);
+  state.cloudNotebooks = state.cloudNotebooks
+    .filter((n) => n.id !== notebookId)
+    .map((n) => (n.parentId === notebookId ? { ...n, parentId: '' } : n));
+
+  const isCloud = state.cloudNotebooks.some((n) => n.id === notebookId) || Boolean(state.user);
+  if (state.user && isCloud) {
+    await deleteNotebook(state.user.uid, notebookId).catch(() => {});
+  }
+  state.localNotebooks = state.localNotebooks
+    .filter((n) => n.id !== notebookId)
+    .map((n) => (n.parentId === notebookId ? { ...n, parentId: '' } : n));
   saveLocalNotebooks(state.localNotebooks);
 
   state.localHighlights = state.localHighlights.map((h) =>
@@ -1395,7 +1492,7 @@ async function persistDeleteNotebook(notebookId) {
 
   notebookView.selectNotebook('all');
   renderAllViews();
-  showToast('Pasta/caderno excluído (as notas foram mantidas em "Sem pasta").', 'info');
+  showToast('Pasta excluída (as notas foram mantidas em "Sem pasta").', 'info');
 }
 
 function handleOpenCreateHighlightModal(draft) {
@@ -1527,10 +1624,12 @@ function handleOpenEditHighlightModal(highlight, fileMeta) {
   });
 }
 
-function handleOpenCreateNotebookModal() {
+function handleOpenCreateNotebookModal(defaultParentId = '') {
   if (!canCurrentUserAnnotate()) return;
   openNotebookEditorModal(modalRoot, {
     mode: 'create',
+    notebooks: getAllNotebooks(),
+    defaultParentId: typeof defaultParentId === 'string' ? defaultParentId : '',
     onSave: async (payload) => {
       await persistCreateNotebook(payload);
     },
@@ -1542,6 +1641,7 @@ function handleOpenEditNotebookModal(notebook) {
   openNotebookEditorModal(modalRoot, {
     mode: 'edit',
     notebook,
+    notebooks: getAllNotebooks(),
     onSave: async (payload) => {
       await persistUpdateNotebook(notebook, payload);
     },
@@ -1765,8 +1865,44 @@ async function syncUserCloudData(user) {
   }
 }
 
+async function hydrateOfflineCachedSession(cached) {
+  if (!cached?.uid || !cached?.email) return false;
+  state.user = {
+    uid: cached.uid,
+    email: cached.email,
+    displayName: cached.displayName || '',
+    photoURL: cached.photoURL || '',
+    isOfflineFallback: true,
+  };
+  state.accessStatus = 'allowed';
+  state.accessReason = 'offline_cache';
+  state.userRole = cached.role || 'student';
+  state.isAdmin = Boolean(cached.isAdmin);
+
+  const migrateLegacy = state.isAdmin;
+  state.progressMap = loadLocalProgressMap(cached.uid, migrateLegacy);
+  state.localHighlights = canCurrentUserAnnotate() ? loadLocalHighlights(cached.uid, migrateLegacy) : [];
+  state.localNotebooks = canCurrentUserAnnotate() ? loadLocalNotebooks(cached.uid, migrateLegacy) : [];
+  state.localTrash = canCurrentUserAnnotate() ? loadLocalTrash(cached.uid, migrateLegacy) : [];
+
+  const effectiveFolder = getEffectiveDriveFolderId();
+  const scopedCatalog = loadCachedDriveCatalog(`${effectiveFolder}_${cached.uid}`);
+  state.files = scopedCatalog.length > 0 ? scopedCatalog : state.isAdmin ? loadCachedDriveCatalog(effectiveFolder) : [];
+  state.richNoteMeta = await listRichNoteMeta(cached.uid, state.isAdmin).catch(() => ({}));
+  renderAllViews();
+  return true;
+}
+
 async function evaluateAndHydrateUser(user) {
   if (!user) {
+    // Se estamos offline e havia uma sessão já autorizada neste aparelho, mantém acesso offline
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      const cached = loadCachedOfflineSession();
+      if (cached) {
+        await hydrateOfflineCachedSession(cached);
+        return;
+      }
+    }
     clearUserSessionData();
     state.user = null;
     state.accessStatus = 'unauthenticated';
@@ -1780,9 +1916,23 @@ async function evaluateAndHydrateUser(user) {
   state.accessReason = '';
   renderAllViews();
 
-  const access = await checkUserAccess(user);
+  let access = await checkUserAccess(user);
   // Evita corrida se o usuário deslogou enquanto verificava
   if (!state.user || state.user.uid !== user.uid) return;
+
+  // Fallback offline seguro: se a verificação na rede falhou por falta de internet, usa a sessão autorizada salva neste dispositivo
+  if (!access.allowed && (access.reason === 'error' || (typeof navigator !== 'undefined' && !navigator.onLine))) {
+    const cached = loadCachedOfflineSession();
+    const userEmail = String(user.email || '').toLowerCase();
+    if (cached && cached.uid === user.uid && cached.email === userEmail) {
+      access = {
+        allowed: true,
+        role: cached.role || 'student',
+        isAdmin: Boolean(cached.isAdmin),
+        reason: 'offline_cache',
+      };
+    }
+  }
 
   if (!access.allowed) {
     clearUserSessionData();
@@ -1792,6 +1942,8 @@ async function evaluateAndHydrateUser(user) {
     renderAllViews();
     return;
   }
+
+  saveCachedOfflineSession(user, access);
 
   state.accessStatus = 'allowed';
   state.accessReason = access.reason;
@@ -1812,7 +1964,7 @@ async function evaluateAndHydrateUser(user) {
   renderAllViews();
   await Promise.all([
     syncUserCloudData(user),
-    refreshProxyLibrary({ forceRefresh: false, silent: state.files.length > 0 }),
+    refreshProxyLibrary({ forceRefresh: false, silent: state.files.length > 0 || state.isOffline }),
   ]);
 }
 
@@ -1825,15 +1977,43 @@ async function bootstrapFirebase() {
     return;
   }
 
+  // Se o app foi aberto sem internet, carrega imediatamente a sessão offline já validada enquanto o SDK inicializa
+  let offlineBootTimer = null;
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    const cached = loadCachedOfflineSession();
+    if (cached) {
+      offlineBootTimer = window.setTimeout(() => {
+        if (state.accessStatus === 'checking') {
+          hydrateOfflineCachedSession(cached);
+        }
+      }, 1400);
+    }
+  }
+
   try {
     const res = await initFirebaseService(state.config.firebaseConfig, async (user) => {
+      if (offlineBootTimer) {
+        window.clearTimeout(offlineBootTimer);
+        offlineBootTimer = null;
+      }
       state.firebaseReady = true;
       await evaluateAndHydrateUser(user);
     });
     state.firebaseReady = res.ready;
     renderAllViews();
   } catch (err) {
+    if (offlineBootTimer) {
+      window.clearTimeout(offlineBootTimer);
+      offlineBootTimer = null;
+    }
     console.error('[main] Erro ao inicializar Firebase:', err);
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      const cached = loadCachedOfflineSession();
+      if (cached && (await hydrateOfflineCachedSession(cached))) {
+        showToast('Modo offline ativo: livros em cache e notas disponíveis.', 'info');
+        return;
+      }
+    }
     state.firebaseReady = false;
     state.accessStatus = 'unauthenticated';
     showToast('Erro na configuração do Firebase. Verifique o JSON em Configurações.', 'error');
@@ -1857,6 +2037,7 @@ const libraryView = createLibraryView(panels.library, {
   onRequestProxyCover: async (fileId) => {
     if (!fileId) return '';
     if (state.coversMap[fileId]) return state.coversMap[fileId];
+    if (typeof navigator !== 'undefined' && !navigator.onLine) return '';
     const dataUrl = await fetchProxyThumbnailDataUrl(fileId);
     if (dataUrl) {
       state.coversMap[fileId] = dataUrl;
@@ -1865,6 +2046,9 @@ const libraryView = createLibraryView(panels.library, {
     return dataUrl;
   },
   onSearchDriveFullText: async (query, { interactive = false, scope = 'all' } = {}) => {
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      throw new Error('Busca online indisponível sem internet. Os livros indexados localmente continuam pesquisáveis.');
+    }
     // Opção B: busca pelo servidor seguro autenticado via Firebase (zero Google OAuth!)
     if (!state.isAdmin || !hasValidAccessToken()) {
       return searchProxyLibrary(query);
@@ -1916,13 +2100,13 @@ const readerView = createReaderView(panels.reader, {
 const notebookView = createNotebookView(panels.notebook, {
   onGoToLibrary: () => switchTab('library'),
   onOpenSetup: openConfigModal,
-  onCreateNotebook: handleOpenCreateNotebookModal,
+  onCreateNotebook: (parentId = '') => handleOpenCreateNotebookModal(parentId),
   onEditNotebook: handleOpenEditNotebookModal,
   onDeleteNotebook: async (nbId) => {
     try {
       await persistDeleteNotebook(nbId);
     } catch (err) {
-      showToast(err?.message || 'Erro ao excluir aba/caderno.', 'error');
+      showToast(err?.message || 'Erro ao excluir pasta.', 'error');
     }
   },
   onCreateManualNote: handleOpenCreateManualNoteModal,
@@ -1931,7 +2115,7 @@ const notebookView = createNotebookView(panels.notebook, {
     try {
       await persistUpdateHighlight(hl, { notebookId: nextNotebookId });
     } catch (err) {
-      showToast(err?.message || 'Erro ao mover item para a aba.', 'error');
+      showToast(err?.message || 'Erro ao mover item para a pasta.', 'error');
     }
   },
   onDeleteHighlight: async (hlId) => {
@@ -1954,6 +2138,80 @@ const notebookView = createNotebookView(panels.notebook, {
   onJumpToHighlight: handleJumpToHighlight,
 });
 
+// ============================================================================
+// Tema Global (Claro / Escuro) + Estado Offline + Service Worker PWA
+// ============================================================================
+
+function applyAppTheme(theme, { persist = true } = {}) {
+  const normalized = theme === 'dark' ? 'dark' : 'light';
+  document.documentElement.dataset.theme = normalized;
+  if (persist) {
+    try {
+      window.localStorage.setItem(THEME_STORAGE_KEY, normalized);
+    } catch {
+      // ignora
+    }
+  }
+  const metaTheme = document.querySelector('meta[name="theme-color"]');
+  if (metaTheme) {
+    metaTheme.setAttribute('content', normalized === 'dark' ? '#151e1a' : '#1E5644');
+  }
+  if (btnToggleTheme) {
+    const isDark = normalized === 'dark';
+    btnToggleTheme.setAttribute('aria-pressed', String(isDark));
+    btnToggleTheme.title = isDark ? 'Ativar modo claro' : 'Ativar modo escuro';
+    btnToggleTheme.setAttribute('aria-label', isDark ? 'Ativar modo claro' : 'Ativar modo escuro');
+  }
+}
+
+function initThemeToggle() {
+  const current = document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light';
+  applyAppTheme(current, { persist: false });
+  btnToggleTheme?.addEventListener('click', () => {
+    const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+    applyAppTheme(next, { persist: true });
+    showToast(next === 'dark' ? 'Modo escuro ativado.' : 'Modo claro ativado.', 'info');
+  });
+}
+
+function syncOfflineStatusUi({ notify = false } = {}) {
+  const offline = typeof navigator !== 'undefined' ? !navigator.onLine : false;
+  state.isOffline = offline;
+  offlineStatusPill?.classList.toggle('is-hidden', !offline);
+  if (notify) {
+    if (offline) {
+      showToast('Você está sem internet. Livros em cache, busca local e Caderno continuam funcionando.', 'info');
+    } else {
+      showToast('Conexão restabelecida! Sincronizando dados...', 'success');
+      if (state.accessStatus === 'allowed' && state.user && !state.user.isOfflineFallback) {
+        refreshProxyLibrary({ forceRefresh: false, silent: true }).catch(() => {});
+      } else if (state.user?.isOfflineFallback) {
+        bootstrapFirebase();
+      }
+    }
+  }
+}
+
+function registerOfflineServiceWorker() {
+  if (!('serviceWorker' in navigator)) return;
+  const isSecureContext =
+    window.location.protocol === 'https:' ||
+    window.location.hostname === 'localhost' ||
+    window.location.hostname === '127.0.0.1';
+  if (!isSecureContext) return;
+
+  window.addEventListener('load', () => {
+    navigator.serviceWorker
+      .register('./sw.js', { scope: './' })
+      .then((reg) => {
+        reg.update().catch(() => {});
+      })
+      .catch((err) => {
+        console.warn('[PWA] Aviso ao registrar Service Worker:', err?.message || err);
+      });
+  });
+}
+
 // Wire Global Listeners
 document.querySelectorAll('[data-tab]').forEach((btn) => {
   btn.addEventListener('click', () => {
@@ -1968,6 +2226,13 @@ document.querySelectorAll('[data-tab]').forEach((btn) => {
 btnOpenSetup?.addEventListener('click', openConfigModal);
 btnOpenAdminUsers?.addEventListener('click', openAdminUsersPanel);
 btnReconnectGlobal?.addEventListener('click', () => handleConnectOrReconnectDrive({ interactive: true }));
+
+window.addEventListener('online', () => syncOfflineStatusUi({ notify: true }));
+window.addEventListener('offline', () => syncOfflineStatusUi({ notify: true }));
+
+initThemeToggle();
+syncOfflineStatusUi({ notify: false });
+registerOfflineServiceWorker();
 
 onDriveAuthChange(({ connected, expired }) => {
   state.driveConnected = connected;

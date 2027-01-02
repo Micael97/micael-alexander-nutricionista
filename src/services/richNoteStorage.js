@@ -90,7 +90,7 @@ export async function deleteRichNote(noteId) {
 }
 
 /**
- * Retorna um mapa leve { [noteId]: { hasInk, hasRichHtml, inkDataUrl } } filtrado pelo UID autenticado.
+ * Retorna um mapa leve { [noteId]: { hasInk, hasRichHtml, inkDataUrl, photoCount, firstPhotoUrl } } filtrado pelo UID autenticado.
  */
 export async function listRichNoteMeta(ownerUid = '', allowLegacyUnowned = false) {
   try {
@@ -106,12 +106,21 @@ export async function listRichNoteMeta(ownerUid = '', allowLegacyUnowned = false
             if (item.ownerUid && item.ownerUid !== ownerUid) continue;
             if (!item.ownerUid && !allowLegacyUnowned) continue;
           }
+          const html = String(item.htmlContent || '');
           const hasInk = (Array.isArray(item.inkStrokes) && item.inkStrokes.length > 0) || Boolean(item.inkDataUrl);
-          const hasRichHtml = Boolean(item.htmlContent && item.htmlContent.trim().length > 0);
+          const hasRichHtml = html.trim().length > 0;
+          const imgMatches = html.match(/<img[^>]+src=["'](data:image\/[^"']+)["']/gi) || [];
+          let firstPhotoUrl = '';
+          if (imgMatches.length > 0) {
+            const m = imgMatches[0].match(/src=["'](data:image\/[^"']+)["']/i);
+            firstPhotoUrl = m?.[1] || '';
+          }
           out[item.noteId] = {
             hasInk,
             hasRichHtml,
             inkDataUrl: hasInk ? item.inkDataUrl || '' : '',
+            photoCount: imgMatches.length,
+            firstPhotoUrl,
           };
         }
         resolve(out);

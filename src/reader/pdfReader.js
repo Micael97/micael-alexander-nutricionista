@@ -6,7 +6,11 @@
  * Usa PDF.js v4 via ES Modules CDN (100% compatível com GitHub Pages sem bundler).
  */
 
-import { findHighlightSpan } from './reflowExtractor.js';
+import {
+  extractReflowBlocks,
+  findHighlightSpan,
+  findAllSearchMatches,
+} from './reflowExtractor.js';
 
 const PDFJS_VERSION = '4.10.38';
 const PDFJS_MODULE_URL = `https://cdn.jsdelivr.net/npm/pdfjs-dist@${PDFJS_VERSION}/build/pdf.min.mjs`;
@@ -165,6 +169,9 @@ export class LazyPdfReader {
     this.pageCache = new Map();
     /** @type {Map<number, any>} */
     this.textCache = new Map();
+    /** @type {Map<number, string>} */
+    this.searchTextCache = new Map();
+    this.activeSearchQuery = '';
     this.currentHighlights = [];
     this.renderedTextSpans = [];
 
@@ -490,8 +497,89 @@ export class LazyPdfReader {
     this.applyHighlightsToTextLayer(this.currentHighlights);
   }
 
+  setSearchQuery(query = '') {
+    const clean = String(query || '').trim();
+    this.activeSearchQuery = clean.length >= 2 ? clean : '';
+    this.applyHighlightsToTextLayer(this.currentHighlights);
+  }
+
   /**
-   * Pinta os grifos salvos da página atual diretamente sobre os trechos na camada de texto do PDF.
+   * Pesquisa palavras ou frases em todas as páginas do PDF aberto atualmente,
+   * processando em lotes leves para não travar a interface em livros extensos.
+   */
+  async searchInDocument(query, { signal, onProgress, maxHits = 300 } = {}) {
+    const cleanQuery = String(query || '').trim();
+    if (!this.pdfDoc || cleanQuery.length < 2) {
+      return { totalMatches: 0, pagesWithMatches: 0, hits: [], truncated: false };
+    }
+
+    const total = this.totalPages || this.pdfDoc.numPages || 0;
+    const hits = [];
+    let pagesWithMatches = 0;
+    let truncated = false;
+    const BATCH_SIZE = 8;
+
+    for (let pageNum = 1; pageNum <= total; pageNum += 1) {
+      if (signal?.aborted) {
+        return { totalMatches: hits.length, pagesWithMatches, hits, truncated, aborted: true };
+      }
+
+      let pageText = this.searchTextCache.get(pageNum);
+      if (pageText === undefined) {
+        try {
+          const page = await this.pdfDoc.getPage(pageNum);
+          const tc = await page.getTextContent({ includeMarkedContent: false });
+          pageText = extractReflowBlocks(tc).fullText || '';
+          try {
+            page.cleanup();
+          } catch {
+            // ignora
+          }
+          this.searchTextCache.set(pageNum, pageText);
+        } catch {
+          pageText = '';
+        }
+      }
+
+      if (pageText) {
+        const matches = findAllSearchMatches(pageText, cleanQuery);
+        if (matches.length > 0) {
+          pagesWithMatches += 1;
+          for (let idx = 0; idx < matches.length; idx += 1) {
+            if (hits.length >= maxHits) {
+              truncated = true;
+              break;
+            }
+            const m = matches[idx];
+            const ctxStart = Math.max(0, m.start - 52);
+            const ctxEnd = Math.min(pageText.length, m.end + 68);
+            const snippetBefore = (ctxStart > 0 ? '…' : '') + pageText.slice(ctxStart, m.start).replace(/\s+/g, ' ');
+            const matchText = pageText.slice(m.start, m.end).replace(/\s+/g, ' ');
+            const snippetAfter = pageText.slice(m.end, ctxEnd).replace(/\s+/g, ' ') + (ctxEnd < pageText.length ? '…' : '');
+            hits.push({
+              pageNumber: pageNum,
+              matchIndexOnPage: idx,
+              snippetBefore,
+              matchText,
+              snippetAfter,
+            });
+          }
+        }
+      }
+
+      if (truncated) break;
+
+      if (pageNum % BATCH_SIZE === 0 || pageNum === total) {
+        onProgress?.({ currentPage: pageNum, totalPages: total, found: hits.length });
+        await new Promise((r) => window.setTimeout(r, 0));
+      }
+    }
+
+    return { totalMatches: hits.length, pagesWithMatches, hits, truncated };
+  }
+
+  /**
+   * Pinta os grifos salvos e eventuais resultados da busca ativa diretamente sobre a camada de texto do PDF.
    */
   applyHighlightsToTextLayer(pageHighlights = []) {
     this.currentHighlights = Array.isArray(pageHighlights) ? pageHighlights : [];
@@ -504,7 +592,8 @@ export class LazyPdfReader {
       }
     }
 
-    if (this.currentHighlights.length === 0) return;
+    const hasSearch = this.activeSearchQuery.length >= 2;
+    if (this.currentHighlights.length === 0 && !hasSearch) return;
 
     // Constrói índice contínuo de caracteres usando a MESMA geometria de espaço da seleção
     let joined = '';
@@ -527,13 +616,10 @@ export class LazyPdfReader {
     }
 
     // Mapeia marcas por span
-    /** @type {Map<HTMLElement, Array<{ localStart: number, localEnd: number, hl: any }>>} */
+    /** @type {Map<HTMLElement, Array<{ localStart: number, localEnd: number, kind: 'highlight' | 'search', hl?: any }>>} */
     const spanMarks = new Map();
 
-    for (const hl of this.currentHighlights) {
-      const found = findHighlightSpan(joined, hl);
-      if (!found) continue;
-
+    const addRangeToSpans = (found, meta) => {
       for (const seg of segments) {
         if (seg.end <= found.start || seg.start >= found.end) continue;
         const localStart = Math.max(0, found.start - seg.start);
@@ -543,14 +629,27 @@ export class LazyPdfReader {
         if (!spanMarks.has(seg.rec.span)) {
           spanMarks.set(seg.rec.span, []);
         }
-        spanMarks.get(seg.rec.span).push({ localStart, localEnd, hl });
+        spanMarks.get(seg.rec.span).push({ localStart, localEnd, ...meta });
       }
+    };
+
+    if (hasSearch) {
+      const searchHits = findAllSearchMatches(joined, this.activeSearchQuery);
+      for (const hit of searchHits) {
+        addRangeToSpans(hit, { kind: 'search' });
+      }
+    }
+
+    for (const hl of this.currentHighlights) {
+      const found = findHighlightSpan(joined, hl);
+      if (!found) continue;
+      addRangeToSpans(found, { kind: 'highlight', hl });
     }
 
     // Aplica <mark> em cada span afetado
     for (const [span, marks] of spanMarks.entries()) {
       const raw = span.textContent || '';
-      marks.sort((a, b) => a.localStart - b.localStart);
+      marks.sort((a, b) => a.localStart - b.localStart || (a.kind === 'search' ? -1 : 1));
 
       const frag = document.createDocumentFragment();
       let cursor = 0;
@@ -560,11 +659,15 @@ export class LazyPdfReader {
           frag.appendChild(document.createTextNode(raw.slice(cursor, m.localStart)));
         }
         const markEl = document.createElement('mark');
-        const color = m.hl.color || 'yellow';
-        const hasNote = Boolean(m.hl.note && m.hl.note.trim());
-        markEl.className = `pdf-hl-mark pdf-hl-mark--${color}${hasNote ? ' pdf-hl-mark--has-note' : ''}`;
-        markEl.dataset.highlightId = m.hl.id;
-        markEl.title = hasNote ? 'Clique para ver/editar nota vinculada' : 'Clique para editar grifo';
+        if (m.kind === 'search') {
+          markEl.className = 'pdf-search-mark';
+        } else {
+          const color = m.hl.color || 'yellow';
+          const hasNote = Boolean(m.hl.note && m.hl.note.trim());
+          markEl.className = `pdf-hl-mark pdf-hl-mark--${color}${hasNote ? ' pdf-hl-mark--has-note' : ''}`;
+          markEl.dataset.highlightId = m.hl.id;
+          markEl.title = hasNote ? 'Clique para ver/editar nota vinculada' : 'Clique para editar grifo';
+        }
         markEl.textContent = raw.slice(m.localStart, m.localEnd);
         frag.appendChild(markEl);
         cursor = m.localEnd;
@@ -738,6 +841,8 @@ export class LazyPdfReader {
     this.cancelActiveTasks();
     this.clearCache();
     this.textCache.clear();
+    this.searchTextCache.clear();
+    this.activeSearchQuery = '';
     this.renderedTextSpans = [];
     if (this.textLayerEl) {
       this.textLayerEl.innerHTML = '';

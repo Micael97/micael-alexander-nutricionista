@@ -12,6 +12,7 @@
  */
 
 import { HIGHLIGHT_COLORS } from '../services/firebaseService.js';
+import { buildHierarchicalFolderOptions } from './highlightModal.js';
 
 function escapeHtml(str = '') {
   return String(str)
@@ -77,6 +78,7 @@ export function createNotebookView(container, callbacks) {
   let sidebarOpenMobile = false;
   let sidebarCollapsedDesktop = false;
   let foldersExpanded = true;
+  const collapsedParents = new Set();
   let confirmingDeleteId = null;
   let confirmingDeleteNbId = null;
   let confirmingEmptyTrash = false;
@@ -91,6 +93,30 @@ export function createNotebookView(container, callbacks) {
       return fileId.replace(/^local_/, '').replace(/_\d+$/, '');
     }
     return `Documento (${String(fileId || '').slice(0, 10)})`;
+  }
+
+  function buildFolderTree(notebooks = []) {
+    const byId = new Map(notebooks.map((n) => [n.id, n]));
+    const roots = [];
+    const childrenByParent = new Map();
+
+    for (const nb of notebooks) {
+      if (nb.parentId && byId.has(nb.parentId) && nb.parentId !== nb.id) {
+        if (!childrenByParent.has(nb.parentId)) {
+          childrenByParent.set(nb.parentId, []);
+        }
+        childrenByParent.get(nb.parentId).push(nb);
+      } else {
+        roots.push(nb);
+      }
+    }
+
+    roots.sort((a, b) => (a.name || '').localeCompare(b.name || '', 'pt-BR'));
+    for (const list of childrenByParent.values()) {
+      list.sort((a, b) => (a.name || '').localeCompare(b.name || '', 'pt-BR'));
+    }
+
+    return { byId, roots, childrenByParent };
   }
 
   function buildTrashMarkup(trashItems, state) {
@@ -152,6 +178,7 @@ export function createNotebookView(container, callbacks) {
 
   function buildCardsMarkup(filtered, state) {
     const notebooks = Array.isArray(state.notebooks) ? state.notebooks : [];
+    const nbById = new Map(notebooks.map((n) => [n.id, n]));
     const totalCount = (state.highlights || []).length;
 
     if (selectedNotebookId === 'trash') {
@@ -165,10 +192,10 @@ export function createNotebookView(container, callbacks) {
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>
           </div>
           <h2>Seu caderno ainda está vazio</h2>
-          <p>Crie abas/pastas no menu lateral (ex.: <strong>Patologia</strong>, <strong>Farmacologia</strong>, <strong>Higiene</strong>), adicione notas ou grife trechos no <strong>Leitor</strong>.</p>
+          <p>Crie pastas e subpastas coloridas no menu lateral (ex.: <strong>Patologia</strong>, <strong>Farmacologia</strong>, <strong>Nutrição Clínica</strong>), adicione notas com fotos/S-Pen ou grife trechos no <strong>Leitor</strong>.</p>
           <div class="state-surface__actions">
             <button type="button" class="btn btn--primary" id="btn-empty-add-note">+ Nova nota</button>
-            <button type="button" class="btn btn--secondary" id="btn-empty-create-tab">+ Criar aba</button>
+            <button type="button" class="btn btn--secondary" id="btn-empty-create-tab">+ Criar pasta</button>
           </div>
         </div>
       `;
@@ -178,9 +205,9 @@ export function createNotebookView(container, callbacks) {
       return `
         <div class="state-surface">
           <h2>Nenhuma nota nesta visualização</h2>
-          <p>Adicione uma nova nota diretamente nesta aba ou limpe os filtros de busca.</p>
+          <p>Adicione uma nova nota diretamente nesta pasta ou limpe os filtros de busca.</p>
           <div class="state-surface__actions">
-            <button type="button" class="btn btn--primary" id="btn-empty-add-note">+ Adicionar nota nesta aba</button>
+            <button type="button" class="btn btn--primary" id="btn-empty-add-note">+ Adicionar nota nesta pasta</button>
             <button type="button" class="btn btn--secondary" id="btn-reset-notebook-filters">Limpar filtros</button>
           </div>
         </div>
@@ -197,16 +224,18 @@ export function createNotebookView(container, callbacks) {
         const dateStr = formatTimestamp(hl.updatedAt || hl.createdAt);
         const isLocal = String(hl.fileId || '').startsWith('local_');
         const assignedNbId = hl.notebookId || '';
+        const assignedNb = assignedNbId ? nbById.get(assignedNbId) : null;
         const isConfirming = confirmingDeleteId === hl.id;
         const richMeta = richMetaMap[hl.id] || null;
 
-        const assignOptions = [
-          `<option value="" ${!assignedNbId ? 'selected' : ''}>Sem aba (solta)</option>`,
-          ...notebooks.map(
-            (nb) =>
-              `<option value="${escapeHtml(nb.id)}" ${assignedNbId === nb.id ? 'selected' : ''}>Aba: ${escapeHtml(nb.name)}</option>`
-          ),
-        ].join('');
+        const assignOptions = buildHierarchicalFolderOptions(notebooks, assignedNbId, {
+          emptyLabel: 'Sem pasta (solta)',
+        });
+
+        const showSubfolderPill =
+          assignedNb &&
+          selectedNotebookId !== assignedNb.id &&
+          assignedNb.parentId === selectedNotebookId;
 
         return `
           <article class="notebook-card notebook-card--${escapeHtml(colorInfo.id)} ${isManual ? 'notebook-card--manual' : ''}">
@@ -216,6 +245,8 @@ export function createNotebookView(container, callbacks) {
                 <span class="notebook-card__doc" title="${escapeHtml(docName)}">${highlightMatchText(docName, keyword)}</span>
               </div>
               <div class="notebook-card__badges">
+                ${showSubfolderPill ? `<span class="stage-tag">↳ ${escapeHtml(assignedNb.name)}</span>` : ''}
+                ${richMeta?.photoCount > 0 ? `<span class="stage-tag stage-tag--cached">📷 ${richMeta.photoCount}</span>` : ''}
                 ${richMeta?.hasInk ? '<span class="stage-tag stage-tag--cached">✏️ S-Pen</span>' : ''}
                 ${
                   isManual
@@ -242,6 +273,16 @@ export function createNotebookView(container, callbacks) {
             }
 
             ${
+              richMeta?.firstPhotoUrl
+                ? `
+              <button type="button" class="notebook-card__ink-preview notebook-card__photo-preview" data-open-manual-id="${escapeHtml(hl.id)}" title="Abrir nota com foto anexada">
+                <img src="${escapeHtml(richMeta.firstPhotoUrl)}" alt="Foto anexada na nota" loading="lazy" />
+              </button>
+            `
+                : ''
+            }
+
+            ${
               richMeta?.inkDataUrl
                 ? `
               <button type="button" class="notebook-card__ink-preview" data-open-manual-id="${escapeHtml(hl.id)}" title="Abrir nota com escrita S-Pen">
@@ -252,12 +293,12 @@ export function createNotebookView(container, callbacks) {
             }
 
             <div class="notebook-card__assign-row">
-              <label class="sr-only" for="assign-nb-${escapeHtml(hl.id)}">Mover para aba</label>
+              <label class="sr-only" for="assign-nb-${escapeHtml(hl.id)}">Mover para pasta</label>
               <select
                 id="assign-nb-${escapeHtml(hl.id)}"
                 class="notebook-assign-select"
                 data-assign-hl-id="${escapeHtml(hl.id)}"
-                title="Mover nota ou grifo para outra aba"
+                title="Mover nota ou grifo para outra pasta"
               >
                 ${assignOptions}
               </select>
@@ -295,11 +336,23 @@ export function createNotebookView(container, callbacks) {
     const allHighlights = Array.isArray(state.highlights) ? state.highlights : [];
     const notebooks = Array.isArray(state.notebooks) ? state.notebooks : [];
     const validNbIds = new Set(notebooks.map((n) => n.id));
+    const descendantIds = new Set();
+
+    if (selectedNotebookId !== 'all' && selectedNotebookId !== 'unassigned' && selectedNotebookId !== 'trash') {
+      descendantIds.add(selectedNotebookId);
+      for (const nb of notebooks) {
+        if (nb.parentId === selectedNotebookId) {
+          descendantIds.add(nb.id);
+        }
+      }
+    }
 
     return allHighlights.filter((hl) => {
       const nbId = hl.notebookId && validNbIds.has(hl.notebookId) ? hl.notebookId : '';
       if (selectedNotebookId === 'unassigned') return !nbId;
-      if (selectedNotebookId !== 'all' && selectedNotebookId !== 'trash') return nbId === selectedNotebookId;
+      if (selectedNotebookId !== 'all' && selectedNotebookId !== 'trash') {
+        return descendantIds.has(nbId);
+      }
       return true;
     });
   }
@@ -330,6 +383,7 @@ export function createNotebookView(container, callbacks) {
     const allHighlights = Array.isArray(state.highlights) ? state.highlights : [];
     const notebooks = Array.isArray(state.notebooks) ? state.notebooks : [];
     const trashItems = Array.isArray(state.trashItems) ? state.trashItems : [];
+    const { byId: nbById, roots, childrenByParent } = buildFolderTree(notebooks);
     const validNbIds = new Set(notebooks.map((n) => n.id));
 
     if (
@@ -372,49 +426,114 @@ export function createNotebookView(container, callbacks) {
     }
 
     const filtered = filterHighlights(state);
-    const activeNotebook = notebooks.find((n) => n.id === selectedNotebookId) || null;
+    const activeNotebook = nbById.get(selectedNotebookId) || null;
+    const activeParentNotebook =
+      activeNotebook?.parentId && nbById.has(activeNotebook.parentId)
+        ? nbById.get(activeNotebook.parentId)
+        : null;
+    const activeIsRootFolder = Boolean(activeNotebook && !activeParentNotebook);
 
     const activeViewTitle =
       selectedNotebookId === 'all'
         ? 'Todas as notas'
         : selectedNotebookId === 'unassigned'
-          ? 'Sem aba'
+          ? 'Sem pasta'
           : selectedNotebookId === 'trash'
             ? 'Lixeira'
-            : activeNotebook?.name || 'Aba de Notas';
+            : activeNotebook?.name || 'Pasta';
 
     const sidebarFoldersHtml =
-      notebooks.length > 0
-        ? notebooks
-            .map((nb) => {
-              const count = nbCounts.get(nb.id) || 0;
-              const isActive = selectedNotebookId === nb.id;
-              const isConfirmingNb = confirmingDeleteNbId === nb.id;
+      roots.length > 0
+        ? roots
+            .map((root) => {
+              const children = childrenByParent.get(root.id) || [];
+              const ownCount = nbCounts.get(root.id) || 0;
+              const childrenTotalCount = children.reduce((sum, c) => sum + (nbCounts.get(c.id) || 0), 0);
+              const totalRootCount = ownCount + childrenTotalCount;
+              const isActive = selectedNotebookId === root.id;
+              const isConfirmingNb = confirmingDeleteNbId === root.id;
+              const isExpanded = !collapsedParents.has(root.id);
+
+              const childrenHtml =
+                children.length > 0 && isExpanded
+                  ? `
+                <div class="sn-subfolder-list">
+                  ${children
+                    .map((sub) => {
+                      const subCount = nbCounts.get(sub.id) || 0;
+                      const isSubActive = selectedNotebookId === sub.id;
+                      const isConfirmingSub = confirmingDeleteNbId === sub.id;
+                      return `
+                        <div class="sn-folder-row sn-folder-row--sub ${isSubActive ? 'is-active' : ''}">
+                          <button
+                            type="button"
+                            class="sn-nav-item sn-nav-item--folder sn-nav-item--subfolder ${isSubActive ? 'is-active' : ''}"
+                            data-select-nb="${escapeHtml(sub.id)}"
+                          >
+                            <span class="sn-subfolder-branch" aria-hidden="true">↳</span>
+                            <span class="sn-folder-icon sn-folder-icon--${escapeHtml(sub.color || root.color || 'green')}">${FOLDER_ICON_SVG}</span>
+                            <span class="sn-nav-label">${escapeHtml(sub.name)}</span>
+                            <span class="sn-nav-count">${subCount}</span>
+                          </button>
+                          <button
+                            type="button"
+                            class="sn-folder-del-btn ${isConfirmingSub ? 'is-confirming' : ''}"
+                            data-sidebar-delete-nb="${escapeHtml(sub.id)}"
+                            title="${isConfirmingSub ? 'Clique novamente para excluir esta subpasta' : `Excluir subpasta ${escapeHtml(sub.name)}`}"
+                            aria-label="Excluir subpasta ${escapeHtml(sub.name)}"
+                          >
+                            ${isConfirmingSub ? 'OK?' : TRASH_ICON_SVG}
+                          </button>
+                        </div>
+                      `;
+                    })
+                    .join('')}
+                </div>
+              `
+                  : '';
+
               return `
-                <div class="sn-folder-row ${isActive ? 'is-active' : ''}">
-                  <button
-                    type="button"
-                    class="sn-nav-item sn-nav-item--folder ${isActive ? 'is-active' : ''}"
-                    data-select-nb="${escapeHtml(nb.id)}"
-                  >
-                    <span class="sn-folder-icon sn-folder-icon--${escapeHtml(nb.color || 'green')}">${FOLDER_ICON_SVG}</span>
-                    <span class="sn-nav-label">${escapeHtml(nb.name)}</span>
-                    <span class="sn-nav-count">${count}</span>
-                  </button>
-                  <button
-                    type="button"
-                    class="sn-folder-del-btn ${isConfirmingNb ? 'is-confirming' : ''}"
-                    data-sidebar-delete-nb="${escapeHtml(nb.id)}"
-                    title="${isConfirmingNb ? 'Clique novamente para excluir esta aba' : `Excluir aba ${escapeHtml(nb.name)}`}"
-                    aria-label="Excluir aba ${escapeHtml(nb.name)}"
-                  >
-                    ${isConfirmingNb ? 'OK?' : TRASH_ICON_SVG}
-                  </button>
+                <div class="sn-folder-group">
+                  <div class="sn-folder-row sn-folder-row--parent sn-folder-accent--${escapeHtml(root.color || 'green')} ${isActive ? 'is-active' : ''}">
+                    ${
+                      children.length > 0
+                        ? `<button type="button" class="sn-tree-toggle" data-toggle-parent="${escapeHtml(root.id)}" aria-expanded="${isExpanded ? 'true' : 'false'}" title="${isExpanded ? 'Recolher subpastas' : 'Expandir subpastas'}">
+                            <span class="sn-chevron ${isExpanded ? 'is-open' : ''}" aria-hidden="true">›</span>
+                          </button>`
+                        : `<span class="sn-tree-spacer" aria-hidden="true"></span>`
+                    }
+                    <button
+                      type="button"
+                      class="sn-nav-item sn-nav-item--folder ${isActive ? 'is-active' : ''}"
+                      data-select-nb="${escapeHtml(root.id)}"
+                    >
+                      <span class="sn-folder-icon sn-folder-icon--${escapeHtml(root.color || 'green')}">${FOLDER_ICON_SVG}</span>
+                      <span class="sn-nav-label">${escapeHtml(root.name)}</span>
+                      <span class="sn-nav-count">${totalRootCount}</span>
+                    </button>
+                    <button
+                      type="button"
+                      class="sn-folder-add-sub-btn"
+                      data-create-subnb="${escapeHtml(root.id)}"
+                      title="Criar subpasta em ${escapeHtml(root.name)}"
+                      aria-label="Criar subpasta em ${escapeHtml(root.name)}"
+                    >+</button>
+                    <button
+                      type="button"
+                      class="sn-folder-del-btn ${isConfirmingNb ? 'is-confirming' : ''}"
+                      data-sidebar-delete-nb="${escapeHtml(root.id)}"
+                      title="${isConfirmingNb ? 'Clique novamente para excluir esta pasta' : `Excluir pasta ${escapeHtml(root.name)}`}"
+                      aria-label="Excluir pasta ${escapeHtml(root.name)}"
+                    >
+                      ${isConfirmingNb ? 'OK?' : TRASH_ICON_SVG}
+                    </button>
+                  </div>
+                  ${childrenHtml}
                 </div>
               `;
             })
             .join('')
-        : `<p class="sn-empty-folders">Nenhuma aba criada ainda. Toque em <strong>+ Nova aba</strong> abaixo.</p>`;
+        : `<p class="sn-empty-folders">Nenhuma pasta criada ainda. Toque em <strong>+ Nova pasta</strong> abaixo.</p>`;
 
     const docOptionsHtml = Array.from(docMap.entries())
       .sort((a, b) => a[1].localeCompare(b[1], 'pt-BR'))
@@ -441,7 +560,7 @@ export function createNotebookView(container, callbacks) {
         <div class="sn-backdrop" id="sn-sidebar-backdrop" aria-hidden="true"></div>
 
         <!-- Menu Lateral Slidebar estilo Samsung Notes (cores do tema do app) -->
-        <aside class="sn-sidebar" id="sn-sidebar" aria-label="Pastas e abas do Caderno">
+        <aside class="sn-sidebar" id="sn-sidebar" aria-label="Pastas do Caderno">
           <div class="sn-sidebar__top">
             <button type="button" class="sn-icon-btn" id="btn-sn-close-sidebar" aria-label="Recolher menu lateral" title="Recolher menu lateral">
               ${MENU_ICON_SVG}
@@ -477,7 +596,7 @@ export function createNotebookView(container, callbacks) {
             <button type="button" class="sn-section-toggle" id="btn-sn-toggle-folders" aria-expanded="${foldersExpanded ? 'true' : 'false'}">
               <span class="sn-chevron ${foldersExpanded ? 'is-open' : ''}" aria-hidden="true">›</span>
               <span class="sn-nav-icon">${FOLDER_ICON_SVG}</span>
-              <span class="sn-nav-label">Pastas / Abas</span>
+              <span class="sn-nav-label">Pastas</span>
               <span class="sn-nav-count">${inFoldersCount}</span>
             </button>
 
@@ -485,7 +604,7 @@ export function createNotebookView(container, callbacks) {
               ${sidebarFoldersHtml}
               <button type="button" class="sn-nav-item sn-nav-item--create" id="btn-create-notebook-inline">
                 <span class="sn-nav-icon">+</span>
-                <span class="sn-nav-label">Criar nova pasta / aba</span>
+                <span class="sn-nav-label">Criar nova pasta</span>
               </button>
             </div>
           </nav>
@@ -505,7 +624,7 @@ export function createNotebookView(container, callbacks) {
           }
         </aside>
 
-        <!-- Área Principal das Notas da Aba Selecionada -->
+        <!-- Área Principal das Notas da Pasta Selecionada -->
         <div class="sn-main">
           <div class="sn-main__header">
             <div class="sn-main__title-row">
@@ -513,6 +632,15 @@ export function createNotebookView(container, callbacks) {
                 ${MENU_ICON_SVG}
               </button>
               <div class="sn-main__title-block">
+                ${
+                  activeParentNotebook
+                    ? `<button type="button" class="sn-breadcrumb-btn" data-select-nb="${escapeHtml(activeParentNotebook.id)}">
+                        <span class="sn-folder-icon sn-folder-icon--${escapeHtml(activeParentNotebook.color || 'green')}">${FOLDER_ICON_SVG}</span>
+                        <span>${escapeHtml(activeParentNotebook.name)}</span>
+                        <span aria-hidden="true">›</span>
+                      </button>`
+                    : ''
+                }
                 <div class="sn-main__title-line">
                   ${
                     activeNotebook
@@ -545,6 +673,11 @@ export function createNotebookView(container, callbacks) {
                     ${
                       activeNotebook
                         ? `
+                          ${
+                            activeIsRootFolder
+                              ? `<button type="button" class="btn btn--secondary btn--sm" id="btn-create-subfolder-active">+ Subpasta</button>`
+                              : ''
+                          }
                           <button type="button" class="btn btn--ghost btn--sm" id="btn-edit-active-notebook">Editar pasta</button>
                           <button type="button" class="btn btn--danger-ghost btn--sm ${confirmingDeleteNbId === activeNotebook.id ? 'is-confirming' : ''}" id="btn-delete-active-notebook">
                             ${confirmingDeleteNbId === activeNotebook.id ? 'Confirmar exclusão?' : 'Excluir pasta'}
@@ -619,7 +752,7 @@ export function createNotebookView(container, callbacks) {
       });
 
       rootEl.querySelector('#btn-empty-create-tab')?.addEventListener('click', () => {
-        callbacks.onCreateNotebook?.();
+        callbacks.onCreateNotebook?.('');
       });
 
       rootEl.querySelector('#btn-empty-add-note')?.addEventListener('click', () => {
@@ -756,7 +889,22 @@ export function createNotebookView(container, callbacks) {
       render(state);
     });
 
-    // Seleção de aba/pasta no menu lateral
+    // Expandir / recolher subpastas de uma pasta mãe
+    container.querySelectorAll('[data-toggle-parent]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const pid = btn.getAttribute('data-toggle-parent');
+        if (!pid) return;
+        if (collapsedParents.has(pid)) {
+          collapsedParents.delete(pid);
+        } else {
+          collapsedParents.add(pid);
+        }
+        render(state);
+      });
+    });
+
+    // Seleção de pasta ou subpasta no menu lateral / breadcrumb
     container.querySelectorAll('[data-select-nb]').forEach((btn) => {
       btn.addEventListener('click', () => {
         selectedNotebookId = btn.getAttribute('data-select-nb') || 'all';
@@ -768,7 +916,18 @@ export function createNotebookView(container, callbacks) {
       });
     });
 
-    // Excluir aba direto do menu lateral (2 cliques seguros)
+    // Criar subpasta diretamente a partir de uma pasta mãe no menu lateral
+    container.querySelectorAll('[data-create-subnb]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const parentId = btn.getAttribute('data-create-subnb') || '';
+        collapsedParents.delete(parentId);
+        closeMobileDrawerOnly();
+        callbacks.onCreateNotebook?.(parentId);
+      });
+    });
+
+    // Excluir pasta direto do menu lateral (2 cliques seguros)
     container.querySelectorAll('[data-sidebar-delete-nb]').forEach((btn) => {
       btn.addEventListener('click', async (e) => {
         e.stopPropagation();
@@ -785,7 +944,7 @@ export function createNotebookView(container, callbacks) {
       });
     });
 
-    // Excluir aba ativa no cabeçalho principal (2 cliques seguros)
+    // Excluir pasta ativa no cabeçalho principal (2 cliques seguros)
     container.querySelector('#btn-delete-active-notebook')?.addEventListener('click', async () => {
       if (!activeNotebook) return;
       if (confirmingDeleteNbId !== activeNotebook.id) {
@@ -808,14 +967,19 @@ export function createNotebookView(container, callbacks) {
       callbacks.onEmptyTrash?.();
     });
 
-    // Criar / editar aba e nova nota
+    // Criar / editar pasta, subpasta e nova nota
     const handleCreateNb = () => {
       closeMobileDrawerOnly();
-      callbacks.onCreateNotebook?.();
+      callbacks.onCreateNotebook?.('');
     };
     container.querySelector('#btn-create-notebook')?.addEventListener('click', handleCreateNb);
     container.querySelector('#btn-create-notebook-sidebar')?.addEventListener('click', handleCreateNb);
     container.querySelector('#btn-create-notebook-inline')?.addEventListener('click', handleCreateNb);
+    container.querySelector('#btn-create-subfolder-active')?.addEventListener('click', () => {
+      if (!activeNotebook) return;
+      collapsedParents.delete(activeNotebook.id);
+      callbacks.onCreateNotebook?.(activeNotebook.id);
+    });
 
     container.querySelector('#btn-add-manual-note')?.addEventListener('click', () => {
       const defaultNb =

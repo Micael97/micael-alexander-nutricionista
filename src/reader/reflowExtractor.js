@@ -314,25 +314,101 @@ export function findHighlightSpan(text, highlight) {
   return best;
 }
 
+function buildAccentInsensitiveNormalizedMap(str = '') {
+  let norm = '';
+  const map = [];
+  let lastWasSpace = true;
+
+  for (let i = 0; i < str.length; i++) {
+    const ch = str[i];
+    if (/\s|\u00A0/.test(ch)) {
+      if (!lastWasSpace) {
+        norm += ' ';
+        map.push(i);
+        lastWasSpace = true;
+      }
+      continue;
+    }
+    const stripped = ch
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase();
+    for (let k = 0; k < stripped.length; k++) {
+      norm += stripped[k];
+      map.push(i);
+    }
+    lastWasSpace = false;
+  }
+
+  return { norm, map };
+}
+
 /**
- * Converte texto de um parágrafo em HTML seguro com `<mark>` nos trechos grifados.
+ * Localiza todas as ocorrências [start, end) de uma palavra ou frase em `text`,
+ * ignorando acentos, maiúsculas/minúsculas e espaços duplicados.
  */
-export function renderHighlightedBlockHtml(blockText, pageHighlights = []) {
+export function findAllSearchMatches(text = '', query = '') {
+  const cleanQuery = String(query || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+  if (!text || cleanQuery.length < 2) return [];
+
+  const { norm, map } = buildAccentInsensitiveNormalizedMap(text);
+  if (!norm || norm.length < cleanQuery.length) return [];
+
+  const ranges = [];
+  let from = 0;
+  while (from <= norm.length - cleanQuery.length) {
+    const idx = norm.indexOf(cleanQuery, from);
+    if (idx === -1) break;
+    const origStart = map[idx];
+    const origEnd = map[idx + cleanQuery.length - 1] + 1;
+    if (origStart !== undefined && origEnd !== undefined && origEnd > origStart) {
+      ranges.push({ start: origStart, end: origEnd });
+    }
+    from = idx + Math.max(1, cleanQuery.length);
+  }
+  return ranges;
+}
+
+/**
+ * Converte texto de um parágrafo em HTML seguro com `<mark>` nos trechos grifados e na busca ativa do leitor.
+ */
+export function renderHighlightedBlockHtml(blockText, pageHighlights = [], searchQuery = '') {
   if (!blockText) return '';
-  if (!pageHighlights || pageHighlights.length === 0) {
+  const hasHls = Array.isArray(pageHighlights) && pageHighlights.length > 0;
+  const hasQuery = String(searchQuery || '').trim().length >= 2;
+  if (!hasHls && !hasQuery) {
     return escapeHtml(blockText);
   }
 
   const ranges = [];
-  for (const hl of pageHighlights) {
-    const found = findHighlightSpan(blockText, hl);
-    if (found) {
+  if (hasHls) {
+    for (const hl of pageHighlights) {
+      const found = findHighlightSpan(blockText, hl);
+      if (found) {
+        ranges.push({
+          start: found.start,
+          end: found.end,
+          kind: 'highlight',
+          id: hl.id,
+          color: hl.color || 'yellow',
+          hasNote: Boolean(hl.note && hl.note.trim()),
+        });
+      }
+    }
+  }
+
+  if (hasQuery) {
+    const searchHits = findAllSearchMatches(blockText, searchQuery);
+    for (const hit of searchHits) {
       ranges.push({
-        start: found.start,
-        end: found.end,
-        id: hl.id,
-        color: hl.color || 'yellow',
-        hasNote: Boolean(hl.note && hl.note.trim()),
+        start: hit.start,
+        end: hit.end,
+        kind: 'search',
       });
     }
   }
@@ -341,8 +417,8 @@ export function renderHighlightedBlockHtml(blockText, pageHighlights = []) {
     return escapeHtml(blockText);
   }
 
-  // Ordena por início e evita sobreposição quebrada de tags
-  ranges.sort((a, b) => a.start - b.start || b.end - a.end);
+  // Ordena por início (prioriza busca quando coincide exatamente no início para destaque imediato)
+  ranges.sort((a, b) => a.start - b.start || (a.kind === 'search' ? -1 : 1) || b.end - a.end);
   const nonOverlapping = [];
   let cursor = 0;
   for (const r of ranges) {
@@ -358,8 +434,12 @@ export function renderHighlightedBlockHtml(blockText, pageHighlights = []) {
     if (r.start > pos) {
       html += escapeHtml(blockText.slice(pos, r.start));
     }
-    const noteClass = r.hasNote ? ' hl-mark--has-note' : '';
-    html += `<mark class="hl-mark hl-mark--${escapeHtml(r.color)}${noteClass}" data-highlight-id="${escapeHtml(r.id)}" tabindex="0" title="${r.hasNote ? 'Clique para ver/editar nota vinculada' : 'Clique para editar grifo'}">${escapeHtml(blockText.slice(r.start, r.end))}</mark>`;
+    if (r.kind === 'search') {
+      html += `<mark class="pdf-search-mark">${escapeHtml(blockText.slice(r.start, r.end))}</mark>`;
+    } else {
+      const noteClass = r.hasNote ? ' hl-mark--has-note' : '';
+      html += `<mark class="hl-mark hl-mark--${escapeHtml(r.color)}${noteClass}" data-highlight-id="${escapeHtml(r.id)}" tabindex="0" title="${r.hasNote ? 'Clique para ver/editar nota vinculada' : 'Clique para editar grifo'}">${escapeHtml(blockText.slice(r.start, r.end))}</mark>`;
+    }
     pos = r.end;
   }
 

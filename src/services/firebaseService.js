@@ -20,6 +20,9 @@ import {
 } from 'https://www.gstatic.com/firebasejs/11.6.0/firebase-auth.js';
 import {
   getFirestore,
+  initializeFirestore,
+  persistentLocalCache,
+  persistentMultipleTabManager,
   doc,
   getDoc,
   setDoc,
@@ -68,7 +71,15 @@ export async function initFirebaseService(firebaseConfig, onUserChanged) {
 
   firebaseApp = initializeApp(firebaseConfig);
   auth = getAuth(firebaseApp);
-  db = getFirestore(firebaseApp);
+  try {
+    db = initializeFirestore(firebaseApp, {
+      localCache: persistentLocalCache({
+        tabManager: persistentMultipleTabManager(),
+      }),
+    });
+  } catch {
+    db = getFirestore(firebaseApp);
+  }
   activeProjectSignature = signature;
 
   // Completa eventual retorno de signInWithRedirect em dispositivos móveis
@@ -330,8 +341,27 @@ export async function deleteHighlight(uid, highlightId) {
 }
 
 // ============================================================================
-// Cadernos Personalizados (users/{uid}/notebooks/{notebookId})
+// Pastas e Subpastas Personalizadas (users/{uid}/notebooks/{notebookId})
 // ============================================================================
+
+export const FOLDER_COLORS = [
+  { id: 'green', label: 'Verde', hex: '#1e7d52' },
+  { id: 'blue', label: 'Azul', hex: '#246ec2' },
+  { id: 'yellow', label: 'Amarelo', hex: '#c79612' },
+  { id: 'orange', label: 'Laranja', hex: '#cc6918' },
+  { id: 'pink', label: 'Rosa', hex: '#b54586' },
+  { id: 'purple', label: 'Roxo', hex: '#7b43b8' },
+  { id: 'red', label: 'Vermelho', hex: '#c63b3b' },
+  { id: 'teal', label: 'Turquesa', hex: '#15838a' },
+  { id: 'brown', label: 'Marrom', hex: '#8c5a32' },
+  { id: 'slate', label: 'Grafite', hex: '#4a5a68' },
+];
+
+const VALID_FOLDER_COLOR_IDS = new Set(FOLDER_COLORS.map((c) => c.id));
+
+export function normalizeFolderColor(color) {
+  return VALID_FOLDER_COLOR_IDS.has(color) ? color : 'green';
+}
 
 export function generateNotebookId() {
   const rand =
@@ -356,35 +386,40 @@ export function subscribeUserNotebooks(uid, onUpdate, onError) {
       onUpdate?.(items);
     },
     (err) => {
-      console.error('[firebaseService] Erro na assinatura de cadernos:', err);
+      console.error('[firebaseService] Erro na assinatura de pastas:', err);
       onError?.(err);
     }
   );
 }
 
-export async function createNotebook(uid, { id, name, description = '', color = 'green' }) {
+export async function createNotebook(uid, { id, name, description = '', color = 'green', parentId = '' }) {
   if (!db || !uid) {
-    throw new Error('Faça login para sincronizar cadernos no Firestore.');
+    throw new Error('Faça login para sincronizar pastas no Firestore.');
   }
 
   const cleanName = String(name || '').trim().slice(0, 100);
   if (!cleanName) {
-    throw new Error('Informe um nome para o caderno.');
+    throw new Error('Informe um nome para a pasta.');
   }
 
   const nbId = String(id || generateNotebookId()).slice(0, 128);
+  const cleanParentId = String(parentId || '').trim().slice(0, 128);
   const ref = doc(db, 'users', uid, 'notebooks', nbId);
-  await setDoc(ref, {
+  const payload = {
     name: cleanName,
     description: String(description || '').trim().slice(0, 300),
-    color: normalizeColor(color),
+    color: normalizeFolderColor(color),
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
-  });
+  };
+  if (cleanParentId && cleanParentId !== nbId) {
+    payload.parentId = cleanParentId;
+  }
+  await setDoc(ref, payload);
   return nbId;
 }
 
-export async function updateNotebook(uid, notebookId, { name, description, color }) {
+export async function updateNotebook(uid, notebookId, { name, description, color, parentId }) {
   if (!db || !uid || !notebookId) return;
   const ref = doc(db, 'users', uid, 'notebooks', notebookId);
   const updates = { updatedAt: serverTimestamp() };
@@ -395,7 +430,11 @@ export async function updateNotebook(uid, notebookId, { name, description, color
     updates.description = String(description || '').trim().slice(0, 300);
   }
   if (color !== undefined) {
-    updates.color = normalizeColor(color);
+    updates.color = normalizeFolderColor(color);
+  }
+  if (parentId !== undefined) {
+    const cleanParentId = String(parentId || '').trim().slice(0, 128);
+    updates.parentId = cleanParentId !== notebookId ? cleanParentId : '';
   }
   await updateDoc(ref, updates);
 }
