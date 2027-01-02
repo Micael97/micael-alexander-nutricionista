@@ -426,27 +426,39 @@ async function getCatalog(forceRefresh = false) {
   return cachedCatalog;
 }
 
-async function searchSharedLibrary(rawQuery) {
-  const clean = String(rawQuery || '').trim();
-  if (clean.length < 2) return [];
+function stripAccentsLower(str = '') {
+  return String(str || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+}
 
-  await getCatalog(false);
-  const escaped = clean.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
-  const q = `mimeType = 'application/pdf' and trashed = false and (fullText contains '${escaped}' or name contains '${escaped}')`;
+async function queryDriveSearch(q) {
   const params = new URLSearchParams({
     q,
-    pageSize: '40',
+    pageSize: '100',
+    corpora: 'allDrives',
     fields: 'files(id,name,size,modifiedTime)',
     supportsAllDrives: 'true',
     includeItemsFromAllDrives: 'true',
   });
-
   const data = await driveJsonFetch(`${DRIVE_API_BASE}/files?${params.toString()}`);
-  const results = [];
-  for (const f of data.files || []) {
-    const allowed = allowedFileMap.get(f.id);
-    if (!allowed) continue; // Trava estrita: só retorna arquivos que pertencem à pasta autorizada!
-    results.push({
+  return Array.isArray(data.files) ? data.files : [];
+}
+
+async function searchSharedLibrary(rawQuery) {
+  const clean = String(rawQuery || '').trim();
+  if (clean.length < 2) return [];
+
+  const catalog = await getCatalog(false);
+  const byId = new Map();
+
+  const addAllowed = (id) => {
+    const allowed = allowedFileMap.get(id);
+    if (!allowed || byId.has(allowed.id)) return;
+    byId.set(allowed.id, {
       id: allowed.id,
       name: allowed.name,
       size: allowed.size,
@@ -456,7 +468,43 @@ async function searchSharedLibrary(rawQuery) {
       hasThumbnail: allowed.hasThumbnail,
       source: 'proxy',
     });
+  };
+
+  // 1. Garante correspondência imediata por título/pasta (insensível a acentos) no catálogo autorizado
+  const normQuery = stripAccentsLower(clean);
+  const tokens = normQuery.split(' ').filter((t) => t.length >= 2);
+  for (const item of catalog.files || []) {
+    const titleNorm = stripAccentsLower(`${item.name} ${item.folderName || ''}`);
+    if (titleNorm.includes(normQuery) || (tokens.length > 1 && tokens.every((t) => titleNorm.includes(t)))) {
+      addAllowed(item.id);
+    }
   }
+
+  // 2. Busca por conteúdo completo (fullText) no Google Drive API v3
+  const escapeDrive = (s) => String(s || '').replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+  const exactEsc = escapeDrive(clean);
+  const exactFiles = await queryDriveSearch(
+    `mimeType = 'application/pdf' and trashed = false and (fullText contains '${exactEsc}' or name contains '${exactEsc}')`
+  ).catch(() => []);
+  for (const f of exactFiles) addAllowed(f.id);
+
+  // 3. Fallback sem acento / multi-palavras (resolve termos como "Ácido úrico" que no OCR do PDF podem variar)
+  const asciiClean = stripAccentsLower(clean);
+  if (byId.size < 15 && (asciiClean !== clean.toLowerCase() || tokens.length > 1)) {
+    const tokenClause =
+      tokens.length > 1
+        ? tokens.slice(0, 4).map((t) => `fullText contains '${escapeDrive(t)}'`).join(' and ')
+        : `fullText contains '${escapeDrive(asciiClean)}'`;
+    const fallbackFiles = await queryDriveSearch(
+      `mimeType = 'application/pdf' and trashed = false and (${tokenClause})`
+    ).catch(() => []);
+    for (const f of fallbackFiles) addAllowed(f.id);
+  }
+
+  const results = Array.from(byId.values()).sort((a, b) =>
+    (a.name || '').localeCompare(b.name || '', 'pt-BR')
+  );
+  console.log(`[man-drive-proxy] search q="${clean}" exactDrive=${exactFiles.length} matchedAllowed=${results.length}`);
   return results;
 }
 

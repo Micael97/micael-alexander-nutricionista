@@ -245,11 +245,114 @@ export function createLibraryView(container, callbacks) {
     `;
   }
 
+  function isFullyIndexed(indexedDocs, fileId) {
+    const meta = indexedDocs?.[fileId];
+    return Boolean(meta && meta.partial !== true);
+  }
+
+  function getFullyIndexedIds(indexedDocs) {
+    const set = new Set();
+    for (const [id, meta] of Object.entries(indexedDocs || {})) {
+      if (meta && meta.partial !== true) {
+        set.add(id);
+      }
+    }
+    return set;
+  }
+
+  function buildIndexAllButtonMarkup(state) {
+    const batch = state.batchIndexState;
+    if (batch) {
+      return `
+        <button
+          type="button"
+          class="btn btn--danger-ghost btn--sm"
+          id="btn-toolbar-cancel-batch"
+          title="Pausar indexação em lote (os livros já concluídos permanecem salvos)"
+        >
+          <span>Parar (${batch.currentIndex}/${batch.totalBooks})</span>
+        </button>
+      `;
+    }
+
+    const combinedFiles = [...(state.localSessionFiles || []), ...(state.files || [])];
+    if (combinedFiles.length === 0) return '';
+
+    const pendingCount = combinedFiles.filter(
+      (f) => f?.id && !isFullyIndexed(state.indexedDocs, f.id)
+    ).length;
+
+    if (pendingCount === 0) {
+      return `
+        <button
+          type="button"
+          class="btn btn--ghost btn--sm"
+          id="btn-toolbar-index-all"
+          disabled
+          title="Todos os livros já estão indexados para busca instantânea"
+        >
+          <span>✓ Todos indexados</span>
+        </button>
+      `;
+    }
+
+    return `
+      <button
+        type="button"
+        class="btn btn--secondary btn--sm"
+        id="btn-toolbar-index-all"
+        ${state.indexingState ? 'disabled' : ''}
+        title="Extrair o texto de todos os ${pendingCount} livros pendentes para busca instantânea (inclusive offline)"
+      >
+        <svg viewBox="0 0 24 24" aria-hidden="true"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/></svg>
+        <span>Indexar todos (${pendingCount})</span>
+      </button>
+    `;
+  }
+
+  function buildBatchIndexBannerMarkup(state) {
+    const b = state.batchIndexState;
+    if (!b) return '';
+
+    const bookPct = Math.max(0, Math.min(100, Number(b.percent) || 0));
+    const overallPct = Math.min(
+      100,
+      Math.max(
+        2,
+        Math.round((((Math.max(1, b.currentIndex) - 1) + bookPct / 100) / Math.max(1, b.totalBooks)) * 100)
+      )
+    );
+    const pageDetail = b.totalPages
+      ? `Pág. ${b.currentPage || 0}/${b.totalPages} (${bookPct}%)`
+      : `${bookPct}%`;
+
+    return `
+      <div class="batch-index-banner" role="status" aria-live="polite">
+        <div class="batch-index-banner__top">
+          <div class="batch-index-banner__title-wrap">
+            <strong>Indexando biblioteca · Livro ${b.currentIndex} de ${b.totalBooks} (${overallPct}%)</strong>
+            <span class="batch-index-banner__book" title="${escapeHtml(b.fileName || '')}">${escapeHtml(b.fileName || '')}</span>
+          </div>
+          <button type="button" class="btn btn--danger-ghost btn--sm" data-cancel-index="true">
+            Parar
+          </button>
+        </div>
+        <div class="progress-bar">
+          <div class="progress-bar__fill" style="width: ${overallPct}%;"></div>
+        </div>
+        <div class="batch-index-banner__meta">
+          <span>${escapeHtml(b.stage || 'Extraindo texto...')} · ${escapeHtml(pageDetail)}</span>
+          <span>${b.completed || 0} ${b.completed === 1 ? 'salvo' : 'salvos'}${b.failed ? ` · ${b.failed} ignorado(s)` : ''} · você pode parar e retomar depois</span>
+        </div>
+      </div>
+    `;
+  }
+
   function buildSearchResultsMarkup(state) {
     const q = searchQuery.trim();
     if (q.length < 2) return '';
 
-    const indexedIds = new Set(Object.keys(state.indexedDocs || {}));
+    const indexedIds = getFullyIndexedIds(state.indexedDocs);
     const indexedCount = indexedIds.size;
 
     // 1. Resultados locais em PDFs indexados (com página exata e trecho)
@@ -433,6 +536,17 @@ export function createLibraryView(container, callbacks) {
 
     const combinedFiles = [...(localSessionFiles || []), ...(files || [])];
     const queryNorm = normalizeSearchText(searchQuery);
+    const activeTerm = searchQuery.trim();
+
+    const indexedMatchMap = new Map();
+    for (const hit of searchResults || []) {
+      if (hit?.fileId && !indexedMatchMap.has(hit.fileId)) {
+        indexedMatchMap.set(hit.fileId, hit.pageNumber || 1);
+      }
+    }
+    const driveMatchIds = new Set(
+      (driveSearchResults || []).map((f) => f?.id).filter(Boolean)
+    );
 
     const filteredFiles = combinedFiles.filter((file) => {
       if (selectedFolder !== 'all' && file.source !== 'local') {
@@ -450,7 +564,13 @@ export function createLibraryView(container, callbacks) {
       const titleNorm = normalizeSearchText(file.name);
       const tagsNorm = normalizeSearchText(tags.join(' '));
       const folderNorm = normalizeSearchText(file.folderName || '');
-      return titleNorm.includes(queryNorm) || tagsNorm.includes(queryNorm) || folderNorm.includes(queryNorm);
+      return (
+        titleNorm.includes(queryNorm) ||
+        tagsNorm.includes(queryNorm) ||
+        folderNorm.includes(queryNorm) ||
+        indexedMatchMap.has(file.id) ||
+        driveMatchIds.has(file.id)
+      );
     });
 
     if (combinedFiles.length === 0) {
@@ -558,13 +678,22 @@ export function createLibraryView(container, callbacks) {
     }
 
     if (filteredFiles.length === 0) {
+      if (queryNorm && (searchingContent || searchingDrive)) {
+        return `
+          <div class="state-surface">
+            <div class="spinner spinner--dark" style="margin: 0 auto 14px;" aria-hidden="true"></div>
+            <h2>Procurando “${escapeHtml(activeTerm)}” nos livros...</h2>
+            <p>Consultando PDFs indexados e todo o acervo do Google Drive.</p>
+          </div>
+        `;
+      }
       return `
         <div class="state-surface">
-          <h2>${combinedFiles.length === 0 ? 'Nenhum PDF encontrado nesta pasta' : 'Nenhum título corresponde ao filtro'}</h2>
+          <h2>${combinedFiles.length === 0 ? 'Nenhum PDF encontrado nesta pasta' : 'Nenhum livro encontrado para este termo'}</h2>
           <p>${
             combinedFiles.length === 0
               ? 'Verifique se os arquivos da pasta selecionada possuem extensão .pdf.'
-              : 'Veja acima os resultados encontrados no conteúdo dos livros indexados e do Google Drive.'
+              : 'Se algum PDF for digitalizado ou ainda não estiver no índice do Drive, use o botão "Indexar todos" acima para busca completa local.'
           }</p>
           <div class="state-surface__actions">
             <button type="button" class="btn btn--secondary" id="btn-lib-refresh">Atualizar lista</button>
@@ -585,16 +714,26 @@ export function createLibraryView(container, callbacks) {
         const pct = totalPages > 0 ? Math.min(100, Math.round((lastPage / totalPages) * 100)) : 0;
         const isCachedOffline = Boolean(cachedPdfIds && cachedPdfIds.has(file.id));
         const indexMeta = indexedDocs?.[file.id];
+        const isFullyIdx = Boolean(indexMeta && indexMeta.partial !== true);
         const isIndexingThis = indexingState?.fileId === file.id;
         const anotherIndexing = Boolean(indexingState && indexingState.fileId !== file.id);
+        const matchedPage = activeTerm.length >= 2 ? indexedMatchMap.get(file.id) || 0 : 0;
+        const matchedDriveContent = activeTerm.length >= 2 && driveMatchIds.has(file.id);
         const externalFolderBadge =
           file.source !== 'local' && file.inMainFolder === false && file.folderName
             ? `<span class="folder-origin-badge" title="Pasta no Google Drive: ${escapeHtml(file.folderName)}">${escapeHtml(file.folderName)}</span>`
             : '';
 
+        const matchBadgeHtml =
+          matchedPage > 0
+            ? `<span class="pdf-card__match-badge">Encontrado na Pág. ${matchedPage}</span>`
+            : matchedDriveContent
+              ? `<span class="pdf-card__match-badge">Contém “${escapeHtml(activeTerm)}”</span>`
+              : '';
+
         const tagsMarkup =
-          tags.length > 0 || externalFolderBadge
-            ? `<div class="pdf-card__tags">${externalFolderBadge}${tags
+          matchBadgeHtml || tags.length > 0 || externalFolderBadge
+            ? `<div class="pdf-card__tags">${matchBadgeHtml}${externalFolderBadge}${tags
                 .map((t) => `<span class="topic-chip">${escapeHtml(t)}</span>`)
                 .join('')}</div>`
             : '';
@@ -614,6 +753,15 @@ export function createLibraryView(container, callbacks) {
             </div>
           `;
         }
+
+        const openBtnLabel =
+          matchedPage > 0
+            ? `Ir p/ Pág. ${matchedPage} →`
+            : matchedDriveContent
+              ? 'Ir para página →'
+              : lastPage > 1
+                ? `Continuar (${lastPage})`
+                : 'Ler PDF';
 
         return `
           <article class="pdf-card">
@@ -653,7 +801,7 @@ export function createLibraryView(container, callbacks) {
                 ${
                   isIndexingThis
                     ? `<button type="button" class="btn btn--danger-ghost btn--sm" data-cancel-index="true">Cancelar</button>`
-                    : indexMeta
+                    : isFullyIdx
                       ? `<button type="button" class="btn btn--ghost btn--sm" data-index-file-id="${escapeHtml(file.id)}" ${anotherIndexing ? 'disabled' : ''} title="Indexado em ${indexMeta.totalPages} páginas. Clique para reindexar.">✓ Indexado (${indexMeta.totalPages}p)</button>`
                       : `<button type="button" class="btn btn--secondary btn--sm" data-index-file-id="${escapeHtml(file.id)}" ${anotherIndexing ? 'disabled' : ''} title="Extrair texto em lotes no IndexedDB para busca rápida">Indexar</button>`
                 }
@@ -661,8 +809,8 @@ export function createLibraryView(container, callbacks) {
                   ${tags.length > 0 ? 'Tópicos' : '+ Tópicos'}
                 </button>
               </div>
-              <button type="button" class="btn btn--primary btn--sm" data-open-file-id="${escapeHtml(file.id)}">
-                ${lastPage > 1 ? `Continuar (${lastPage})` : 'Ler PDF'}
+              <button type="button" class="btn btn--primary btn--sm" data-open-file-id="${escapeHtml(file.id)}" ${matchedPage > 0 ? `data-open-page="${matchedPage}"` : ''}>
+                ${openBtnLabel}
               </button>
             </div>
           </article>
@@ -687,12 +835,26 @@ export function createLibraryView(container, callbacks) {
   }
 
   function bindDynamicResults(state) {
+    const indexAllSlot = container.querySelector('#library-index-all-slot');
+    const batchRoot = container.querySelector('#library-batch-index-root');
     const termsRoot = container.querySelector('#library-terms-root');
     const searchRoot = container.querySelector('#library-search-results');
     const cardsRoot = container.querySelector('#library-cards-root');
     const combinedFiles = [...(state.localSessionFiles || []), ...(state.files || [])];
-    const indexedIds = new Set(Object.keys(state.indexedDocs || {}));
+    const indexedIds = getFullyIndexedIds(state.indexedDocs);
     const nonIndexedDriveHits = driveSearchResults.filter((f) => !indexedIds.has(f.id));
+
+    indexAllSlot?.querySelector('#btn-toolbar-index-all')?.addEventListener('click', () => {
+      callbacks.onIndexAllFiles?.();
+    });
+
+    indexAllSlot?.querySelector('#btn-toolbar-cancel-batch')?.addEventListener('click', () => {
+      callbacks.onCancelIndexing?.();
+    });
+
+    batchRoot?.querySelectorAll('[data-cancel-index]').forEach((btn) => {
+      btn.addEventListener('click', () => callbacks.onCancelIndexing?.());
+    });
 
     termsRoot?.querySelector('#form-add-study-term')?.addEventListener('submit', (e) => {
       e.preventDefault();
@@ -794,8 +956,18 @@ export function createLibraryView(container, callbacks) {
         const fileId = btn.getAttribute('data-open-file-id');
         const target = combinedFiles.find((f) => f.id === fileId);
         const activeTerm = searchQuery.trim();
+        const matchedPage = Number(btn.getAttribute('data-open-page') || 0);
         if (target) {
-          callbacks.onOpenFile?.(target, activeTerm.length >= 2 ? { searchQuery: activeTerm } : undefined);
+          if (matchedPage > 0) {
+            callbacks.onOpenSearchHit?.({
+              fileId: target.id,
+              fileName: target.name,
+              pageNumber: matchedPage,
+              searchQuery: activeTerm,
+            });
+          } else {
+            callbacks.onOpenFile?.(target, activeTerm.length >= 2 ? { searchQuery: activeTerm } : undefined);
+          }
         }
       });
     });
@@ -941,9 +1113,13 @@ export function createLibraryView(container, callbacks) {
   }
 
   function updateDynamicSectionsOnly(state) {
+    const indexAllSlot = container.querySelector('#library-index-all-slot');
+    const batchRoot = container.querySelector('#library-batch-index-root');
     const termsRoot = container.querySelector('#library-terms-root');
     const searchRoot = container.querySelector('#library-search-results');
     const cardsRoot = container.querySelector('#library-cards-root');
+    if (indexAllSlot) indexAllSlot.innerHTML = buildIndexAllButtonMarkup(state);
+    if (batchRoot) batchRoot.innerHTML = buildBatchIndexBannerMarkup(state);
     if (termsRoot) termsRoot.innerHTML = buildTermsDrawerMarkup(state);
     if (searchRoot) searchRoot.innerHTML = buildSearchResultsMarkup(state);
     if (cardsRoot) cardsRoot.innerHTML = buildCardsAreaMarkup(state);
@@ -1059,7 +1235,7 @@ export function createLibraryView(container, callbacks) {
       selectedFolder = 'all';
     }
 
-    const indexedCount = Object.keys(indexedDocs || {}).length;
+    const indexedCount = getFullyIndexedIds(indexedDocs).size;
     const termsCount = getMergedTerms(state).length;
     const extraFoldersCount = Math.max(0, foldersSummary.length - 1);
 
@@ -1194,6 +1370,7 @@ export function createLibraryView(container, callbacks) {
             `
                 : ''
             }
+            <span id="library-index-all-slot">${buildIndexAllButtonMarkup(state)}</span>
             <label class="btn btn--ghost btn--sm" for="input-local-pdf-toolbar">
               <span>PDF local</span>
               <input type="file" id="input-local-pdf-toolbar" accept="application/pdf" class="sr-only" />
@@ -1209,6 +1386,7 @@ export function createLibraryView(container, callbacks) {
           </div>
         </div>
 
+        <div id="library-batch-index-root">${buildBatchIndexBannerMarkup(state)}</div>
         <div id="library-terms-root">${buildTermsDrawerMarkup(state)}</div>
 
         ${folderPillsHtml}

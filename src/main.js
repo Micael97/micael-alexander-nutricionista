@@ -125,6 +125,7 @@ const state = {
   richNoteMeta: {},
   indexedDocs: {},
   indexingState: null, // { fileId, currentPage, totalPages, percent, stage }
+  batchIndexState: null, // { currentIndex, totalBooks, completed, failed, fileId, fileName, currentPage, totalPages, percent, stage }
   loadingFiles: false,
   filesError: '',
   progressMap: {},
@@ -518,6 +519,7 @@ function buildViewState() {
     coversMap: state.coversMap,
     indexedDocs: state.indexedDocs,
     indexingState: state.indexingState,
+    batchIndexState: state.batchIndexState,
     loadingFiles: state.loadingFiles,
     filesError: state.filesError,
     progressMap: state.progressMap,
@@ -1157,6 +1159,156 @@ async function handleIndexPdf(file) {
 function handleCancelIndexing() {
   if (activeIndexAbortController) {
     activeIndexAbortController.abort();
+  }
+}
+
+async function handleIndexAllPdfs() {
+  if (state.indexingState || state.batchIndexState) return;
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    showToast('Conecte-se à internet para baixar e indexar os livros pendentes.', 'info');
+    return;
+  }
+
+  const combined = [...(state.localSessionFiles || []), ...(state.files || [])];
+  const queue = combined.filter((file) => {
+    if (!file?.id) return false;
+    if (file.source === 'local' && !localPdfBytesMap.get(file.id)) return false;
+    const meta = state.indexedDocs?.[file.id];
+    return !meta || meta.partial === true;
+  });
+
+  if (queue.length === 0) {
+    showToast('Todos os livros da biblioteca já estão indexados!', 'success');
+    return;
+  }
+
+  activeIndexAbortController = new AbortController();
+  const signal = activeIndexAbortController.signal;
+  let completed = 0;
+  let failed = 0;
+
+  try {
+    for (let i = 0; i < queue.length; i += 1) {
+      if (signal.aborted) break;
+      const file = queue[i];
+      const currentIndex = i + 1;
+
+      const updateBatchUi = ({ stage, currentPage = 0, totalPages = 0, percent = 0 }) => {
+        state.indexingState = {
+          fileId: file.id,
+          currentPage,
+          totalPages,
+          percent,
+          stage,
+        };
+        state.batchIndexState = {
+          currentIndex,
+          totalBooks: queue.length,
+          completed,
+          failed,
+          fileId: file.id,
+          fileName: file.name,
+          currentPage,
+          totalPages,
+          percent,
+          stage,
+        };
+        libraryView.refreshDynamic(buildViewState());
+      };
+
+      updateBatchUi({ stage: 'Preparando livro...', percent: 2 });
+
+      try {
+        let bytes = null;
+        if (file.source === 'local') {
+          bytes = localPdfBytesMap.get(file.id) || null;
+        } else {
+          bytes = await getCachedPdfBytes(file.id, file.modifiedTime || '');
+          if (!bytes) {
+            const useProxy = shouldUseProxyForFile(file);
+            updateBatchUi({ stage: useProxy ? 'Baixando do servidor...' : 'Baixando do Drive...', percent: 6 });
+
+            const onProgress = ({ percent }) => {
+              if (signal.aborted) return;
+              updateBatchUi({
+                stage: useProxy ? 'Baixando do servidor...' : 'Baixando do Drive...',
+                percent: Math.min(20, Math.round((percent || 15) * 0.2)),
+              });
+            };
+
+            bytes = useProxy
+              ? await downloadProxyPdfBytes(file.id, { onProgress })
+              : await downloadPdfBytes(file.id, {
+                  clientId: state.config.googleClientId,
+                  interactive: !hasValidAccessToken(),
+                  hint: getDriveHintEmail(),
+                  onProgress,
+                });
+          }
+        }
+
+        if (signal.aborted) break;
+        if (!bytes) {
+          failed += 1;
+          continue;
+        }
+
+        const meta = await indexPdfInBatches(file, bytes, {
+          signal,
+          captureCover: !state.coversMap[file.id],
+          onCoverCaptured: (fileId, dataUrl) => {
+            if (!fileId || !dataUrl) return;
+            state.coversMap[fileId] = dataUrl;
+            savePdfCover(fileId, dataUrl).catch(() => {});
+          },
+          onProgress: ({ currentPage, totalPages, percent }) => {
+            updateBatchUi({
+              stage: 'Extraindo texto...',
+              currentPage,
+              totalPages,
+              percent: Math.max(20, Math.min(100, Math.round(20 + percent * 0.8))),
+            });
+          },
+        });
+
+        bytes = null;
+        state.indexedDocs[file.id] = meta;
+        completed += 1;
+
+        // Pausa curta entre livros para o navegador liberar RAM no celular
+        await new Promise((r) => window.setTimeout(r, 60));
+      } catch (err) {
+        if (err?.name === 'AbortError' || signal.aborted) {
+          break;
+        }
+        console.warn(`[main] Livro ignorado na indexação em lote (${file.name}):`, err?.message || err);
+        failed += 1;
+      }
+    }
+
+    if (signal.aborted) {
+      showToast(
+        completed > 0
+          ? `Indexação pausada: ${completed} ${completed === 1 ? 'livro salvo' : 'livros salvos'}. Clique novamente em "Indexar todos" para continuar.`
+          : 'Indexação em lote cancelada.',
+        'info'
+      );
+    } else if (failed > 0) {
+      showToast(
+        `Indexação concluída: ${completed} ${completed === 1 ? 'livro indexado' : 'livros indexados'} (${failed} ignorado(s)).`,
+        'success'
+      );
+    } else {
+      showToast(
+        `Todos os ${completed} livros foram indexados e estão prontos para busca instantânea!`,
+        'success'
+      );
+    }
+  } finally {
+    activeIndexAbortController = null;
+    state.indexingState = null;
+    state.batchIndexState = null;
+    renderAllViews();
   }
 }
 
@@ -2064,6 +2216,7 @@ const libraryView = createLibraryView(panels.library, {
   onOpenFile: (file, opts) => openAnyFile(file, null, opts),
   onOpenLocalFile: openLocalPdf,
   onIndexFile: handleIndexPdf,
+  onIndexAllFiles: handleIndexAllPdfs,
   onCancelIndexing: handleCancelIndexing,
   onOpenSearchHit: handleOpenSearchHit,
   onEditDocumentTags: handleEditDocumentTags,

@@ -10,18 +10,18 @@
  *    (o app trata offline via IndexedDB e Firestore persistentLocalCache).
  */
 
-const SHELL_CACHE = 'man-shell-v20270102b';
-const CDN_CACHE = 'man-cdn-v20270102b';
+const SHELL_CACHE = 'man-shell-v20270102c';
+const CDN_CACHE = 'man-cdn-v20270102c';
 
 const APP_SHELL_ASSETS = [
   './',
   './index.html',
   './manifest.webmanifest',
   './assets/icons/icon.svg',
-  './src/styles/tokens.css?v=20270102a',
-  './src/styles/layout.css?v=20270102a',
-  './src/styles/components.css?v=20270102a',
-  './src/main.js?v=20270102a',
+  './src/styles/tokens.css?v=20270102c',
+  './src/styles/layout.css?v=20270102c',
+  './src/styles/components.css?v=20270102c',
+  './src/main.js?v=20270102c',
   './src/config/appConfig.js',
   './src/reader/pdfReader.js',
   './src/reader/reflowExtractor.js',
